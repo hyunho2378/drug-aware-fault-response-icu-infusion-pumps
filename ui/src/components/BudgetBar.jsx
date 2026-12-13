@@ -47,7 +47,6 @@ export default function BudgetBar({ s }) {
         <strong>{drug.name}</strong>
         <span className="num">{fixed(drug.rate, 1)} mL/h</span>
         <span className="chip">On fault: {POLICY[drug.policy]}</span>
-        <span className="chip">{SUP_MODES[mode]}</span>
       </div>
       <div className="budget-status">
         <span className={`budget-word tone-${del.tone || 'mute'}`}>{del.text}</span>

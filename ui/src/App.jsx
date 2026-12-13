@@ -108,7 +108,7 @@ export default function App() {
               <button className="btn" aria-label="Zoom in" onClick={() => canvasRef.current?.zoomBy(1.25)}><ZoomIn /></button>
               <button className="btn" aria-label="Fit" onClick={() => canvasRef.current?.fit()}><Maximize /></button>
             </div>
-            {activity === 'tests' && <div className="hud tools labeled" role="toolbar" aria-label="Fault injection">
+            <div className="hud tools labeled" role="toolbar" aria-label="Fault injection">
               {FAULTS.map((f, i) => {
                 const Icon = TOOL_ICON[f.id];
                 return (
@@ -117,7 +117,7 @@ export default function App() {
                   </span>
                 );
               })}
-            </div>}
+            </div>
           </div>
           <Dock s={s} collapsed={ui.dockCollapsed} onToggle={() => setUi((u) => ({ ...u, dockCollapsed: !u.dockCollapsed }))} themeKey={theme} />
         </main>

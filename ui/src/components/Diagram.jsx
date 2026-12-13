@@ -5,7 +5,7 @@ import { delivery } from './BudgetBar.jsx';
 
 // Nodes are HTML boxes in CSS pixels; the edge layer is an SVG in the same pixel space.
 // Layout is recomputed from the canvas size, so text never scales below its token size at zoom 100%.
-const NODE_W = 176, NODE_H = 72, GAP = 16;
+const NODE_W = 160, NODE_H = 56, GAP = 16;
 
 function layout(w, h) {
   if (w >= 600) {
