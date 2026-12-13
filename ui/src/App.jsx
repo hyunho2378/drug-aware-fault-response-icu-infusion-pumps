@@ -19,7 +19,7 @@ const TOOL_ICON = { kill_ctl: Skull, hang_ctl: Snowflake, cpu_hog: Cpu, kill_gat
 export default function App() {
   const s = useStore();
   const [theme, setTheme] = useState('dark');
-  const [activity, setActivity] = useState('bedside');
+  const [activity, setActivity] = useState('monitor');
   const [focusEvent, setFocusEvent] = useState(null);
   const [bedChannel, setBedChannel] = useState('a');
   const [selected, setSelected] = useState(null);
