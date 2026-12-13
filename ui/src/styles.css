@@ -440,3 +440,5 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
 .stat { padding: 4px var(--s3); }
 .stat b { font-size: var(--t-label); }
 @media (max-height: 820px) and (min-width: 901px) { .dock { height: 248px; } }
+.hud.tools { padding: var(--s1) var(--s3); gap: 0; }
+.hud.tools .btn { padding: 0 6px; gap: 6px; }
