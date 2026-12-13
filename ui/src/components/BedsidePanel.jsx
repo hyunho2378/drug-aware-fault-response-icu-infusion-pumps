@@ -78,8 +78,9 @@ const TREND_MS = 60000;
 const HIST = {};
 function Trend({ c }) {
   // Kept per channel outside the component so switching views does not erase it.
-  const h0 = HIST[c.id] ?? (HIST[c.id] = []);
-  if (!h0.length && c.live) for (const r of S.samples) h0.push({ t: c.up - (S.samples[S.samples.length - 1][0] - r[0]), f: r[2] });
+  const hk = `${c.id}:${c.drug.name}`;
+  const h0 = HIST[hk] ?? (HIST[hk] = []);
+  if (!h0.length && c.live && S.last?.drug?.i === c.drug.i) for (const r of S.samples) h0.push({ t: c.up - (S.samples[S.samples.length - 1][0] - r[0]), f: r[2] });
   if (!h0.length || c.up > h0[h0.length - 1].t) h0.push({ t: c.up, f: c.flow ?? 0 });
   while (h0.length && c.up - h0[0].t > TREND_MS) h0.shift();
   let h = h0;
