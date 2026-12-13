@@ -488,5 +488,5 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
   .bed-word { font-size: 22px; }
   .bed-steps { grid-template-columns: minmax(0, 1fr); }
 }
-.bedside { align-items: start; } .bed-word { margin: 0; } .bed-details { margin-top: 0; }
+.bedside { align-items: stretch; align-content: start; } .bed-word { margin: 0; } .bed-details { margin-top: auto; }
 .budget-link { display: inline-flex; align-items: center; gap: 2px; } .budget-link svg { width: 14px; height: 14px; }
