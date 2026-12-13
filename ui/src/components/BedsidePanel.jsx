@@ -1,0 +1,173 @@
+import { useRef, useState } from 'react';
+import { Check, ChevronRight } from 'lucide-react';
+import { DRUGS, HOLD, RESUME, FAULT_NAMES, currentDrug } from '../lib/drugs.js';
+import { api } from '../lib/store.js';
+import { fixed } from '../lib/format.js';
+import { delivery } from './BudgetBar.jsx';
+
+// Bedside view: one card per pump channel, read in five seconds by a nurse returning to the bed.
+// Words and colours are the same as the engineer view: Infusing, Held, Gap, Over-delivery.
+
+const RECENT_MS = 120000;
+const clock = (up, t) => new Date(Date.now() - (up - t)).toLocaleTimeString('en-GB', { hour12: false });
+const ago = (ms) => (ms < 60000 ? `${Math.max(0, Math.round(ms / 1000))} s ago` : `${Math.floor(ms / 60000)} min ago`);
+const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
+
+function lastEvent(evs, codes) {
+  for (let i = evs.length - 1; i >= 0; i--) if (codes.includes(evs[i].code)) return evs[i];
+  return null;
+}
+
+// Channel A: the live pump on the target.
+function liveChannel(s, noflowS, dismissed) {
+  const d = s.last;
+  const drug = currentDrug(d);
+  const del = delivery(s);
+  const up = d?.up_ms ?? 0;
+  const L = d?.ledger;
+  const res = d?.results?.length ? d.results[d.results.length - 1] : null;
+  const fault = lastEvent(s.events, [7]);
+  const trip = lastEvent(s.events, [5, 16, 23]);
+  const rec = lastEvent(s.events, [6]);
+  const alarm = d?.ctl?.alarm ?? 0;
+  const gap = L?.ep_active ? L.ep_gap_s : res ? res[4] : 0;
+  const over = L?.ep_active ? L.ep_over_ml : res ? res[5] : 0;
+  let state = 'infusing';
+  if (del.key === 'held' || alarm) state = 'held';
+  else if (del.key === 'stopped') state = 'stopped';
+  else if (drug.policy === RESUME && noflowS > drug.gap) state = 'noflow';
+  else if (drug.policy === RESUME && rec && up - rec.t < RECENT_MS && dismissed !== `a${rec.id}`) state = 'recovered';
+  return {
+    id: 'a', live: true, drug, state, up, flow: del.flow, rate: drug.rate, gap, over, noflowS,
+    faultT: fault?.t, faultCode: fault?.a, faultId: fault?.id,
+    tripT: trip?.t, tripMs: trip && fault ? Math.max(0, trip.t - fault.t) : null,
+    recT: rec?.t, recKey: rec ? `a${rec.id}` : null,
+  };
+}
+
+// Channel B: second pump on the same patient, present only when the target reports it.
+function pairChannel(s, dismissed) {
+  const b = s.last?.channel_b;
+  if (!b) return null;
+  const base = DRUGS[b.drug] ?? DRUGS[3];
+  const up = s.last.up_ms;
+  let state = b.state;
+  const recKey = b.rec_t ? `b${b.rec_t}` : null;
+  if (state === 'recovered' && (up - b.rec_t > RECENT_MS || dismissed === recKey)) state = 'infusing';
+  return {
+    id: 'b', live: false, drug: { ...base, rate: b.rate ?? base.rate }, state, up, flow: b.flow, rate: b.rate ?? base.rate,
+    gap: b.gap_s ?? 0, over: b.over_ml ?? 0, noflowS: b.noflow_s ?? 0,
+    faultT: b.fault_t, faultCode: b.fault, faultId: null, tripT: b.fault_t != null && b.trip_ms != null ? b.fault_t + b.trip_ms : null, tripMs: b.trip_ms,
+    recT: b.rec_t, recKey,
+  };
+}
+
+function Limit({ label, value, unit, max, digits, bad }) {
+  return (
+    <div className={`bed-metric ${bad ? 'bad' : ''}`}>
+      <span>{label}</span>
+      <b className="num">{fixed(value, digits)}<i>{unit}</i></b>
+      <em className="num">max {fixed(max, digits)} {unit}</em>
+    </div>
+  );
+}
+
+function Card({ c, onDetails, onDismiss, focused }) {
+  const [confirmed, setConfirmed] = useState(null);
+  const { drug, state } = c;
+  const held = state === 'held';
+  const holdKey = held ? `${c.tripT ?? c.faultT ?? 0}` : null;
+  const isConfirmed = held && confirmed === holdKey;
+  const word = {
+    infusing: `Infusing ${fixed(c.flow, 1)} mL/h`,
+    recovered: `Infusing ${fixed(c.flow, 1)} mL/h`,
+    held: 'Held, valve closed',
+    noflow: `No flow ${fixed(c.noflowS, 1)} s`,
+    stopped: 'Stopped',
+  }[state];
+  const tone = held || state === 'noflow' ? 'bad' : state === 'stopped' ? '' : 'good';
+  const resume = () => { api(c.live ? '/api/cmd?type=ack' : '/api/cmd?type=ack&value=1'); setConfirmed(null); };
+  const details = () => onDetails(c);
+  return (
+    <section className={`bed-card is-${state} ${focused ? 'focused' : ''}`} aria-label={`${drug.name} pump`}>
+      <header className="bed-head">
+        <h2>{drug.name}</h2>
+        <span className="num">Order {fixed(c.rate, 1)} mL/h</span>
+        <span className="bed-policy">On fault: {drug.policy === HOLD ? 'Hold' : 'Resume'}</span>
+      </header>
+
+      <p className={`bed-word tone-${tone}`}>{word}</p>
+
+      {state === 'noflow' && (
+        <div className="bed-brief">
+          <strong className="bed-action">Check line</strong>
+          <Limit label="Gap" value={c.noflowS} unit="s" max={drug.gap} digits={1} bad />
+        </div>
+      )}
+
+      {held && (
+        <div className="bed-brief">
+          <ul className="bed-events">
+            {c.faultT != null && <li><span className="num">{clock(c.up, c.faultT)}</span>{c.faultCode === 1 || c.faultCode === 2 ? 'Controller fault' : c.faultCode === 10 ? 'Supervisor fault' : FAULT_NAMES[c.faultCode] ?? 'Fault'}</li>}
+            {c.tripMs != null && <li><span className="num">{clock(c.up, c.tripT)}</span>Valve closed in {c.tripMs} ms</li>}
+          </ul>
+          <div className="bed-metrics">
+            <Limit label="Over-delivery" value={c.over} unit="mL" max={drug.over} digits={3} bad={c.over > drug.over} />
+            <div className="bed-metric"><span>Stopped</span><b className="num">{mmss(c.up - (c.tripT ?? c.faultT ?? c.up))}</b></div>
+          </div>
+          <div className="bed-steps">
+            <button className={`btn ${isConfirmed ? 'done' : ''}`} onClick={() => setConfirmed(holdKey)} aria-pressed={isConfirmed}>
+              <Check />{isConfirmed ? `Order ${fixed(c.rate, 1)} mL/h confirmed` : `Confirm order ${fixed(c.rate, 1)} mL/h`}
+            </button>
+            <button className="btn primary" disabled={!isConfirmed} onClick={resume}>Resume infusion</button>
+          </div>
+        </div>
+      )}
+
+      {state === 'recovered' && (
+        <div className="bed-brief quiet">
+          <div className="bed-recovered">
+            <strong>Recovered {ago(c.up - c.recT)}</strong>
+            <span className="num">Gap {fixed(c.gap, 3)} s, {c.gap <= drug.gap ? 'within' : 'over'} max {fixed(drug.gap, 1)} s</span>
+          </div>
+          <button className="btn" onClick={() => onDismiss(c.recKey)}><Check />BP checked</button>
+        </div>
+      )}
+
+      {(state === 'infusing' || state === 'stopped') && (
+        <div className="bed-metrics">
+          <Limit label="Gap" value={c.gap} unit="s" max={drug.gap} digits={2} bad={drug.policy !== HOLD && c.gap > drug.gap} />
+          <Limit label="Over-delivery" value={c.over} unit="mL" max={drug.over} digits={3} bad={c.over > drug.over} />
+        </div>
+      )}
+
+      {state !== 'infusing' && state !== 'stopped' && (
+        <button className="btn ghost bed-details" onClick={details}>Details<ChevronRight /></button>
+      )}
+    </section>
+  );
+}
+
+export default function BedsidePanel({ s, onDetails, focusChannel }) {
+  const [dismissed, setDismissed] = useState({ a: null, b: null });
+  const since = useRef(null);
+  const del = delivery(s);
+  const order = currentDrug(s.last).rate;
+  // Same rule as the dose ledger: intended to infuse, valve open, measured flow under half the order.
+  const starving = (del.key === 'infusing' || del.key === 'noflow') && del.flow < 0.5 * order;
+  const okSince = useRef(null);
+  const tNow = performance.now();
+  if (starving) { if (since.current == null) since.current = tNow; okSince.current = null; }
+  else { if (okSince.current == null) okSince.current = tNow; if (tNow - okSince.current > 300) since.current = null; }
+  const L = s.last?.ledger;
+  const noflowS = Math.max(since.current == null ? 0 : (performance.now() - since.current) / 1000, starving && L?.ep_active ? L.ep_gap_s : 0);
+  const a = liveChannel(s, noflowS, dismissed.a);
+  const b = pairChannel(s, dismissed.b);
+  const dismiss = (key) => setDismissed((x) => ({ ...x, [key?.[0]]: key }));
+  return (
+    <main className={`bedside ${b ? 'pair' : 'single'}`} aria-label="Bedside">
+      <Card key="a" c={a} onDetails={onDetails} onDismiss={dismiss} focused={focusChannel === 'a'} />
+      {b && <Card key="b" c={b} onDetails={onDetails} onDismiss={dismiss} focused={focusChannel === 'b'} />}
+    </main>
+  );
+}

@@ -11,6 +11,7 @@ const now = () => Date.now() - t0;
 const st = { flow: 0, set: 5, press: 8, motor: 0, mode: 0, alarm: 0, running: 0, latch: 0, occl: 0, res: 80, deliv: 0, sched: 0, hog: 0, gwDown: 0, ctlAlive: 1, ctlFrozen: 0, trips: 0, tripUs: 0, recMs: 0, dmiss: 0, jmiss: 0, cycles: 0, restarts: 0, boots: 1 };
 const DRUGS = [['Norepinephrine', 5, 1.0, 0.10, 0], ['Epinephrine', 5, 1.0, 0.10, 0], ['Epoprostenol', 2, 1.0, 0.05, 0], ['Insulin', 3, 30.0, 0.05, 1], ['Dexmedetomidine', 10, 30.0, 0.20, 1]];
 const led = { drug: 0, mode: 2, gap: 0, over: 0, ep: 0, epGap: 0, epOver: 0, exp: 0 };
+const chB = { drug: 3, state: 'infusing', flow: 3, latch: 0, fault: null, fault_t: null, trip_ms: null, rec_t: null, gap_s: 0, over_ml: 0 };
 const results = []; const journal = []; const suite = { running: 0, done: 0, total: 0 };
 const FCODE = { kill_ctl: 1, hang_ctl: 2, cpu_hog: 3, kill_gateway: 4, occlude: 5, bounce: 7 };
 function episode(type) {
@@ -41,9 +42,10 @@ setInterval(() => {
   const dt = 0.01;
   let target = (st.mode === 1 || st.mode === 2) ? (st.mode === 2 ? 300 : st.set) : 0;
   if (st.latch) target = 0;
+  const want = target; if (st.occl) target = 0;
   const tau = 0.12;
   st.flow += (target - st.flow) * (dt / tau) + (Math.random() - 0.5) * 1.2;
-  const pg = st.occl && target > 0 ? 8 + (target / 600) * 420 : 8 + st.flow * 0.04;
+  const pg = st.occl && want > 0 ? 8 + (want / 600) * 420 : 8 + st.flow * 0.04;
   st.press += (pg - st.press) * (dt / 0.25);
   if (st.occl) st.flow *= Math.max(0, 1 - (st.press - 20) / 160);
   st.motor = Math.min(1, target / 600);
@@ -60,8 +62,20 @@ setInterval(() => {
   if (samples.length > 1500) samples.splice(0, 300);
 }, 10);
 
+function actB(type) {
+  chB.drug = DRUGS[led.drug][4] === 1 ? 0 : 3;
+  const hold = DRUGS[chB.drug][4] === 1;
+  if (type === 'kill_ctl' || type === 'hang_ctl') {
+    chB.fault = type === 'kill_ctl' ? 1 : 2; chB.fault_t = now();
+    if (hold) { chB.trip_ms = type === 'kill_ctl' ? 6 : 31; chB.latch = 1; chB.state = 'held'; chB.over_ml = 0.0001; }
+    else { chB.trip_ms = 6; chB.gap_s = 0.015; chB.over_ml = 0.0001; setTimeout(() => { chB.rec_t = now(); chB.state = 'recovered'; }, 90); }
+  }
+  if (type === 'ack_b') { chB.latch = 0; chB.state = 'infusing'; }
+}
 function act(type, arg) {
   if (FCODE[type]) episode(type);
+  actB(type === 'ack' && arg === '1' ? 'ack_b' : type);
+  if (type === 'ack' && arg === '1') return;
   switch (type) {
     case 'kill_ctl': case 'hang_ctl':
       ev(7, 4, type === 'kill_ctl' ? 1 : 2, 0);
@@ -103,6 +117,7 @@ function frame(s) {
     drug: { i: led.drug, name: DRUGS[led.drug][0], policy: DRUGS[led.drug][4], gap_budget: DRUGS[led.drug][2], over_budget: DRUGS[led.drug][3], order: st.set },
     sup_mode: led.mode,
     ledger: { gap_s: +led.gap.toFixed(3), over_ml: +led.over.toFixed(4), ep_active: led.ep, ep_gap_s: +led.epGap.toFixed(3), ep_over_ml: +led.epOver.toFixed(4), total_expected_ml: +st.deliv.toFixed(3) },
+    channel_b: { ...chB, drug: DRUGS[led.drug][4] === 1 ? 0 : 3, rate: DRUGS[DRUGS[led.drug][4] === 1 ? 0 : 3][1], flow: chB.latch ? 0 : DRUGS[DRUGS[led.drug][4] === 1 ? 0 : 3][1] + (Math.random() - 0.5) * 0.2 },
     results: results.slice(-16),
     procs, events: evs.length === events.length && !s.ec ? [] : evs,
   });

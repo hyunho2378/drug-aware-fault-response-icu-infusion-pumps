@@ -442,3 +442,51 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
 @media (max-height: 820px) and (min-width: 901px) { .dock { height: 248px; } }
 .hud.tools { padding: var(--s1) var(--s3); gap: 0; }
 .hud.tools .btn { padding: 0 6px; gap: 6px; }
+
+/* ---- Bedside view ---- */
+.workbench.view-bedside, .workbench.view-bedside.side-collapsed { grid-template-columns: 60px minmax(0, 1fr); }
+.workbench.view-bedside .activity, .workbench.view-bedside .stage, .workbench.view-bedside .inspector { display: none; }
+.bedside { min-width: 0; min-height: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); overflow: auto; }
+.bedside.single { grid-template-columns: minmax(0, 1fr); }
+.bed-card { min-width: 0; display: flex; flex-direction: column; gap: var(--s4); padding: var(--s5); border-radius: var(--r-panel); background: var(--bg1); box-shadow: var(--e1); }
+.bed-card.is-noflow { background: var(--red-bg); }
+.bed-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s2) var(--s4); }
+.bed-head h2 { font-size: 32px; font-weight: 650; line-height: var(--lh-tight); letter-spacing: var(--ls-title); }
+.bed-head .num { color: var(--ink2); font-size: var(--t-body); }
+.bed-policy { color: var(--ink2); font-size: var(--t-body); }
+.bed-word { font-size: 48px; font-weight: 650; line-height: 1.1; letter-spacing: var(--ls-num); word-break: keep-all; }
+.bed-brief { display: flex; flex-direction: column; gap: var(--s4); }
+.bed-action { color: var(--red); font-size: 24px; font-weight: 650; }
+.bed-events { list-style: none; display: flex; flex-direction: column; gap: var(--s2); font-size: 20px; }
+.bed-events li { display: flex; gap: var(--s3); align-items: baseline; }
+.bed-events .num { color: var(--ink2); font-size: var(--t-body); }
+.bed-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+.bed-metric { display: flex; flex-direction: column; gap: 2px; padding: var(--s3) var(--s4); border-radius: var(--r-card); background: var(--bg2); }
+.is-noflow .bed-metric { background: var(--bg1); }
+.bed-metric > span { color: var(--ink2); font-size: var(--t-body); }
+.bed-metric b { color: var(--blue-hi); font-size: 32px; font-weight: 650; line-height: var(--lh-tight); }
+.bed-metric b i { margin-left: var(--s1); font-style: normal; font-size: var(--t-body); }
+.bed-metric em { color: var(--ink3); font-style: normal; font-size: var(--t-label); }
+.bed-metric.bad b { color: var(--red); }
+.bed-steps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s2); }
+.bed-steps .btn { height: 48px; font-size: var(--t-body); }
+.bed-steps .btn.done { color: var(--blue-hi); }
+.bed-brief.quiet { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s3) var(--s4); border-radius: var(--r-card); background: var(--bg2); }
+.bed-recovered { display: flex; flex-direction: column; gap: 2px; }
+.bed-recovered strong { font-size: 20px; font-weight: 650; }
+.bed-recovered .num { color: var(--ink2); font-size: var(--t-body); }
+.bed-details { align-self: flex-start; margin-top: auto; }
+.bed-details svg { width: 16px; height: 16px; }
+.budget-link { height: 22px; padding: 0 var(--s2); border-radius: var(--r-chip); color: var(--blue-hi); font-size: var(--t-cap); font-weight: 600; }
+.budget-link:hover { background: var(--bg3); }
+.log-row.focus { background: var(--blue-bg); }
+@media (max-width: 1080px) { .bed-word { font-size: 40px; } .bed-head h2 { font-size: 24px; } }
+@media (max-width: 900px) {
+  .workbench.view-bedside, .workbench.view-bedside.side-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .bedside { grid-template-columns: minmax(0, 1fr); overflow: visible; }
+  .bed-card { padding: var(--s4); }
+  .bed-word { font-size: 32px; }
+  .bed-steps { grid-template-columns: minmax(0, 1fr); }
+}
+.bedside { align-items: start; } .bed-word { margin: 0; } .bed-details { margin-top: 0; }
+.budget-link { display: inline-flex; align-items: center; gap: 2px; } .budget-link svg { width: 14px; height: 14px; }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, AlertTriangle, Check, Monitor, Cpu, Cable, ListTree, FlaskConical, Moon, PanelLeft, Play, ServerCrash, Skull, Snowflake, Square, Sun, ZoomIn, ZoomOut, ScrollText, RotateCcw, Maximize, Keyboard, ShieldOff, ShieldAlert } from 'lucide-react';
+import { Activity, AlertTriangle, Check, Monitor, Cpu, Cable, ListTree, FlaskConical, Moon, PanelLeft, Play, ServerCrash, Skull, Snowflake, Square, Sun, ZoomIn, ZoomOut, ScrollText, RotateCcw, Maximize, Keyboard, ShieldOff, ShieldAlert, BedDouble } from 'lucide-react';
 import { api, connect, useStore } from './lib/store.js';
 import { diagnose } from './lib/model.js';
 import { fixed } from './lib/format.js';
@@ -12,13 +12,16 @@ import SuitePanel from './components/SuitePanel.jsx';
 import BudgetBar from './components/BudgetBar.jsx';
 import LogPanel from './components/LogPanel.jsx';
 import StatusList from './components/StatusList.jsx';
+import BedsidePanel from './components/BedsidePanel.jsx';
 
 const TOOL_ICON = { kill_ctl: Skull, hang_ctl: Snowflake, cpu_hog: Cpu, kill_gateway: ServerCrash, occlude: Cable, bounce: Keyboard, kill_safety: ShieldOff, rogue_latch: ShieldAlert, clear: RotateCcw };
 
 export default function App() {
   const s = useStore();
   const [theme, setTheme] = useState('dark');
-  const [activity, setActivity] = useState('monitor');
+  const [activity, setActivity] = useState('bedside');
+  const [focusEvent, setFocusEvent] = useState(null);
+  const [bedChannel, setBedChannel] = useState('a');
   const [selected, setSelected] = useState(null);
   const [ui, setUi] = useState(() => ({ sideCollapsed: typeof window !== 'undefined' && window.innerWidth < 1200 && window.innerWidth > 900, dockCollapsed: false }));
   const [zoom, setZoom] = useState(1);
@@ -30,9 +33,10 @@ export default function App() {
     const onKey = (e) => {
       if (e.target.matches('input, textarea, select')) return;
       if (e.key === 'Escape') setSelected(null);
-      if (e.key === '1') setActivity('monitor');
-      if (e.key === '2') setActivity('tests');
-      if (e.key === '3') setActivity('log');
+      if (e.key === '1') setActivity('bedside');
+      if (e.key === '2') setActivity('monitor');
+      if (e.key === '3') setActivity('tests');
+      if (e.key === '4') setActivity('log');
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -48,7 +52,11 @@ export default function App() {
   const up = d ? Math.floor(d.up_ms / 1000) : 0;
   const upText = `${String(Math.floor(up / 60)).padStart(2, '0')}:${String(up % 60).padStart(2, '0')}`;
   const top = actionable.find((x) => x.severity === 'error') ?? actionable[0];
-  const statusText = top ? (actionable.length > 1 ? `${top.code} +${actionable.length - 1}` : top.code) : 'Nominal';
+  // Status line is shared by every view, so it carries the bedside state too.
+  const bedAlerts = [];
+  if (latched || (d?.ctl?.alarm ?? 0) !== 0) bedAlerts.push(`Held: ${d?.drug?.name ?? 'pump'}`);
+  if (d?.channel_b?.state === 'held') bedAlerts.push(`Held: ${['Norepinephrine', 'Epinephrine', 'Epoprostenol', 'Insulin', 'Dexmedetomidine'][d.channel_b.drug] ?? 'pump'}`);
+  const statusText = bedAlerts.length ? (bedAlerts.length + actionable.length > 1 ? `${bedAlerts[0]} +${bedAlerts.length - 1 + actionable.length}` : bedAlerts[0]) : top ? (actionable.length > 1 ? `${top.code} +${actionable.length - 1}` : top.code) : 'Nominal';
   const showFindings = () => {
     setSelected(null);
     setUi((u) => ({ ...u, inspectorHidden: false }));
@@ -58,10 +66,21 @@ export default function App() {
     });
   };
 
+  // Bedside "Details": same state, engineer lens. The event is selected in Log and the node that acted is selected.
+  const openDetails = (c) => {
+    setBedChannel(c.id);
+    setFocusEvent(c.state === 'held' ? (c.faultId ?? null) : null);
+    setSelected(c.state === 'noflow' ? 'plant' : c.state === 'held' ? 'safety' : 'ctl');
+    setActivity('log');
+    setUi((u) => ({ ...u, sideCollapsed: false }));
+  };
+  const openBedside = () => setActivity('bedside');
+
   const rail = [
-    ['monitor', 'Monitor', Monitor, '1'],
-    ['tests', 'Tests', FlaskConical, '2'],
-    ['log', 'Log', ScrollText, '3'],
+    ['bedside', 'Bedside', BedDouble, '1'],
+    ['monitor', 'Engineer', Monitor, '2'],
+    ['tests', 'Tests', FlaskConical, '3'],
+    ['log', 'Log', ScrollText, '4'],
   ];
 
   return (
@@ -91,17 +110,19 @@ export default function App() {
           ))}
         </nav>
 
+        {activity === 'bedside' && <BedsidePanel s={s} onDetails={openDetails} focusChannel={bedChannel} />}
+
         <aside className="panel activity" aria-label="Side panel">
           {activity === 'monitor' && <ProcessesPanel s={s} selected={selected} onSelect={setSelected} />}
           {activity === 'tests' && <SuitePanel s={s} />}
-          {activity === 'log' && <LogPanel s={s} />}
+          {activity === 'log' && <LogPanel s={s} focusId={focusEvent} />}
         </aside>
 
         <main className="stage">
           <div className="viewport">
             <Diagram ref={canvasRef} s={s} selected={selected} onSelect={setSelected} onZoom={setZoom} />
             <StatusList s={s} />
-            <BudgetBar s={s} />
+            <BudgetBar s={s} onBedside={openBedside} />
             <div className="hud view" role="toolbar" aria-label="View">
               <button className="btn" aria-label="Zoom out" onClick={() => canvasRef.current?.zoomBy(1 / 1.25)}><ZoomOut /></button>
               <span className="zoom">{Math.round(zoom * 100)}%</span>
@@ -127,8 +148,8 @@ export default function App() {
       <footer className="statusbar">
         <div className="statusbar-group">
           <button className="status-btn" aria-label={`Findings: ${statusText}`} onClick={showFindings}>
-            <span className={`chip ${errors ? 'error' : warnings ? 'warning' : 'ready'}`}>
-              {errors || warnings ? <AlertTriangle /> : <Check />}{statusText}
+            <span className={`chip ${errors || bedAlerts.length ? 'error' : warnings ? 'warning' : 'ready'}`}>
+              {errors || warnings || bedAlerts.length ? <AlertTriangle /> : <Check />}{statusText}
             </span>
           </button>
           <span className="num faint">Up {upText}</span>

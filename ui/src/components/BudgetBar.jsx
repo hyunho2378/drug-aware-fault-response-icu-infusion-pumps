@@ -1,4 +1,4 @@
-import { Check } from 'lucide-react';
+import { Check, ChevronLeft } from 'lucide-react';
 import { HOLD, POLICY, SUP_MODES, currentDrug } from '../lib/drugs.js';
 import { api } from '../lib/store.js';
 import { fixed } from '../lib/format.js';
@@ -27,7 +27,7 @@ export function delivery(s) {
 }
 
 // Main canvas HUD: is the drug going in, is the patient inside the drug's budgets, and the next action.
-export default function BudgetBar({ s }) {
+export default function BudgetBar({ s, onBedside }) {
   const d = s.last;
   const drug = currentDrug(d);
   const L = d?.ledger;
@@ -47,6 +47,7 @@ export default function BudgetBar({ s }) {
         <strong>{drug.name}</strong>
         <span className="num">{fixed(drug.rate, 1)} mL/h</span>
         <span className="chip">On fault: {POLICY[drug.policy]}</span>
+        {onBedside && <button className="budget-link" onClick={onBedside}><ChevronLeft />Bedside</button>}
       </div>
       <div className="budget-status">
         <span className={`budget-word tone-${del.tone || 'mute'}`}>{del.text}</span>
