@@ -292,7 +292,6 @@ static void api_cmd(int fd, const char *q)
     else if (!strcmp(t, "resetstats")) {
         g_shm->deadline_misses = 0;
         g_shm->jitter_misses = 0;
-        g_shm->storm_reset_seq++;
         reply(fd, 200, "application/json", "{\"ok\":1}", 8);
         return;
     } else if (!strcmp(t, "refill")) {

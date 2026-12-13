@@ -229,6 +229,7 @@ static void hold_start(int alarm)
     g_shm->sup_alarm = (uint8_t)alarm;
     g_hold = 1;
     g_hold_gen++;                                                    /* a new hold needs its own acknowledge */
+    if (g_hold_gen == 0) g_hold_gen = 1;                             /* 0 is what a fresh instance's ack counter holds */
     __atomic_store_n(&g_shm->sup_hold_gen, g_hold_gen, __ATOMIC_RELEASE);
     __atomic_store_n(&g_shm->sup_hold, 1, __ATOMIC_RELEASE);
     g_cap_release_at_us = 0;
@@ -366,9 +367,11 @@ static void trip(const char *why, int ctl_dead)
     if (!resume_allowed()) {
         /* conventional pump, or a drug where stopping is the safe state. The controller is dead here, so
          * writing its block is race free; the hold flag keeps it that way after the restart. */
+        int was_valid = lf_ctl_valid(&g_shm->ctl);
         g_shm->ctl.alarm = LF_ALARM_WATCHDOG;
         g_shm->ctl.mode = LF_MODE_ALARM;
-        lf_ctl_seal(&g_shm->ctl);
+        if (was_valid) lf_ctl_seal(&g_shm->ctl);     /* never bless a corrupted block: the new controller cold-starts */
+        else { g_shm->shm_bad++; lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_shm->ctl.seq, 2); }
         hold_start(LF_ALARM_WATCHDOG);
     }
     (void)latched;                                  /* an unconfirmed latch is re-applied every tick */
@@ -478,6 +481,9 @@ static void adopt(void)
     }
     g_ev_seen = h;
     int closed = !pump_ok || st.latch;   /* valve shut (dead-man, or a trip of the dead instance) or unknown */
+    /* A HOLD drug (or Stop mode, or the repeated-fault cap) never resumes unsupervised: even if the pump has
+     * not processed the dead instance's connection close yet, this instance holds the valve itself. */
+    if (g_shm->sup_mode != LF_SUP_NONE && (!resume_allowed() || g_hold)) closed = 1;
     if (fault || closed) {
         lf_ledger_ep_start(&g_lg, L, fault, start ? start : now, g_shm->drug, g_shm->sup_mode);
         if (st.deadman && st.latch) {

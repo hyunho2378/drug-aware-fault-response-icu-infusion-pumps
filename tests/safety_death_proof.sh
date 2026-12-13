@@ -16,7 +16,7 @@ for D in 3 0; do
   p "/api/cmd?type=supmode&value=2"; p "/api/cmd?type=drug&value=$D"; p "/api/cmd?type=ack"; p "/api/cmd?type=start"; sleep 3
   latched=0
   for i in $(seq 1 $N); do
-    p "/api/cmd?type=resetstats"; p "/api/cmd?type=ack"; p "/api/cmd?type=start"; sleep 2.5
+    p "/api/cmd?type=ack"; p "/api/cmd?type=start"; sleep 2.5
     p "/api/fault?type=kill_safety"; sleep 0.6
     s=$(st); echo "kill $i: $s"
     case "$s" in latch=1*) latched=$((latched+1));; esac

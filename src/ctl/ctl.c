@@ -305,7 +305,8 @@ int main(void)
         g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
     }
     g_pid.integ = warm ? g_st->integ : 0.0f;
-    if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 60.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0; }
+    if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 60.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0;
+                 g_st->bolus_left_ml = 0.0f; g_st->integ = 0.0f; g_st->sched = LF_SCHED_RT; }
     g_st->boots++;
     if (!warm) g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);   /* warm: a pending fix still applies */
     lf_ctl_seal(g_st);
