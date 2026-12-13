@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Check, ChevronRight } from 'lucide-react';
 import { DRUGS, HOLD, RESUME, FAULT_NAMES, currentDrug } from '../lib/drugs.js';
-import { api } from '../lib/store.js';
+import { api, S } from '../lib/store.js';
 import { fixed } from '../lib/format.js';
 import { delivery } from './BudgetBar.jsx';
 
@@ -42,6 +42,7 @@ function liveChannel(s, noflowS, dismissed) {
     faultT: fault?.t, faultCode: fault?.a, faultId: fault?.id,
     tripT: trip?.t, tripMs: trip && fault ? Math.max(0, trip.t - fault.t) : null,
     recT: rec?.t, recKey: rec ? `a${rec.id}` : null,
+    reservoir: d?.plant?.reservoir, delivered: d?.plant?.delivered,
   };
 }
 
@@ -69,6 +70,50 @@ function Limit({ label, value, unit, max, digits, bad }) {
       <b className="num">{fixed(value, digits)}<i>{unit}</i></b>
       <em className="num">max {fixed(max, digits)} {unit}</em>
     </div>
+  );
+}
+
+// Flow over the last 60 s for this channel, kept per card at the render rate.
+const TREND_MS = 60000;
+const HIST = {};
+function Trend({ c }) {
+  // Kept per channel outside the component so switching views does not erase it.
+  const h0 = HIST[c.id] ?? (HIST[c.id] = []);
+  if (!h0.length && c.live) for (const r of S.samples) h0.push({ t: c.up - (S.samples[S.samples.length - 1][0] - r[0]), f: r[2] });
+  if (!h0.length || c.up > h0[h0.length - 1].t) h0.push({ t: c.up, f: c.flow ?? 0 });
+  while (h0.length && c.up - h0[0].t > TREND_MS) h0.shift();
+  let h = h0;
+  // 1 s averages so the line reads as a trend, not sensor noise
+  const buckets = new Map();
+  for (const p of h) { const k = Math.floor((c.up - p.t) / 1000); const b = buckets.get(k) ?? { n: 0, f: 0 }; b.n += 1; b.f += p.f; buckets.set(k, b); }
+  h = [...buckets.entries()].sort((a, b) => b[0] - a[0]).map(([k, b]) => ({ t: c.up - k * 1000 - 500, f: b.f / b.n }));
+  const max = Math.max(c.rate * 1.5, ...h.map((p) => p.f), 1);
+  const W = 600, H = 100;
+  const x = (t) => W - ((c.up - t) / TREND_MS) * W;
+  const y = (v) => H - (Math.min(v, max) / max) * H;
+  const pts = h.map((p) => `${x(p.t).toFixed(1)},${y(p.f).toFixed(1)}`).join(' ');
+  return (
+    <div className="bed-trend">
+      <div className="bed-trend-head"><span>Flow, last 60 s</span><span className="num">Order {fixed(c.rate, 1)} mL/h</span></div>
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Flow, last 60 seconds">
+        <line className="order" x1="0" x2={W} y1={y(c.rate)} y2={y(c.rate)} vectorEffect="non-scaling-stroke" />
+        {h.length > 1 && <polyline className="flow" points={pts} vectorEffect="non-scaling-stroke" />}
+      </svg>
+      <div className="bed-trend-axis num"><span>-60 s</span><span>-30 s</span><span>now</span></div>
+    </div>
+  );
+}
+
+function Facts({ c }) {
+  if (c.reservoir == null) return null;
+  const hrs = c.rate > 0 ? c.reservoir / c.rate : null;
+  const empty = hrs == null ? '-' : `${Math.floor(hrs)} h ${String(Math.floor((hrs % 1) * 60)).padStart(2, '0')} m`;
+  return (
+    <dl className="bed-facts">
+      <div><dt>Delivered</dt><dd className="num">{fixed(c.delivered, 2)} mL</dd></div>
+      <div><dt>Reservoir</dt><dd className="num">{fixed(c.reservoir, 1)} mL</dd></div>
+      <div><dt>Empty in</dt><dd className="num">{empty}</dd></div>
+    </dl>
   );
 }
 
@@ -144,6 +189,9 @@ function Card({ c, onDetails, onDismiss, focused }) {
           <Limit label="Over-delivery" value={c.over} unit="mL" max={drug.over} digits={3} bad={c.over > drug.over} />
         </div>
       )}
+
+      <Trend c={c} />
+      <Facts c={c} />
 
       {state !== 'infusing' && state !== 'stopped' && (
         <button className="btn ghost bed-details" onClick={details}>Details<ChevronRight /></button>
