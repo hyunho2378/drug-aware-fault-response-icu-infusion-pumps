@@ -30,8 +30,8 @@ Setup before recording: QNX image running, dashboard at http://127.0.0.1:8080 in
 
 ## 1:55 to 2:35 The test suite
 
-- Screen: Tests view, runs 5, click Run suite. Progress bar moves; results list fills with Pass rows. Then open the saved N=20 report (docs/proof/summary-n20.md or the CSV in a spreadsheet) and highlight three rows: Norepinephrine Kill controller (None 20/20, Stop 0/20, Drug-aware 20/20), Insulin Kill controller (None 0/20, Stop 20/20, Drug-aware 20/20), Key bounce (Drug-aware 20/20 for both).
-- Narration: "Every fault is scored automatically. We ran six faults, two drugs and three supervisors, twenty times each: 720 episodes. No supervision fails insulin. A stop-everything pump fails norepinephrine. Drug-aware passes both."
+- Screen: Tests view, runs 5, click Run suite. Progress bar moves; results list fills with Pass rows. Then open the saved N=20 report (docs/proof/summary-n20-v5.md or the CSV in a spreadsheet) and highlight three rows: Norepinephrine Kill controller (None 19/19, Stop 0/20, Drug-aware 20/20), Insulin Kill controller (None 0/19, Stop 20/20, Drug-aware 20/20), Key bounce (None 0/20 and Stop 0/20, Drug-aware 20/20 for both drugs).
+- Narration: "Every fault is scored automatically. We ran eight faults, two drugs and three supervisors, twenty times each: 960 episodes. No supervision fails insulin. A stop-everything pump fails norepinephrine. Drug-aware passes both."
 
 ## 2:35 to 2:50 How it runs on QNX
 
