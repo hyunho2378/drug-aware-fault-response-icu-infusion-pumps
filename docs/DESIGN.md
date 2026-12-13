@@ -63,3 +63,9 @@ Only our own processes' `CLOCK_MONOTONIC` readings are reported: gap, over-deliv
 - The first thing on screen is the drug, whether it is going in, and the two budget numbers against their maximum.
 - When a hold is active, the next action ("Resume infusion") sits next to those numbers at every screen width.
 - Fault injection lives in the Tests view, away from the monitoring view.
+
+## 10. Supervisor death, repeated faults and corrupted state
+
+- Hold-on-death. The safe state without a supervisor follows the same drug rule. The supervisor sends a hold-on-death flag with every latch refresh; the pump resource manager latches the valve in `close_ocb` when the supervisor's connection closes and the flag is set. This is independent of how fast `slm` restarts the supervisor. RESUME drugs keep dosing and the restarted supervisor adopts them.
+- Repeated faults. Automatic resumption is safe only while faults are rare. A 4th controller restart within 60 s, or gaps and over-delivery above 3 times the drug budget within 10 minutes, hold every drug until acknowledged. The suite resets the counters at the start of each run, because each run models an independent fault; `tests/storm_crc_proof.sh` exercises the cap without that reset.
+- Corrupted state. The controller block in shared memory is sealed with a sequence number and CRC-32. A bad block is never resumed from: the controller starts cold from the order, and the valve still needs READY plus 5 clean heartbeats before it opens.

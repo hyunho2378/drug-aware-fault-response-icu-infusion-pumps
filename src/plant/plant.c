@@ -16,6 +16,11 @@
  *
  * Dead-man: the supervisor refreshes the latch every 5 ms. If it stays silent for LF_DEADMAN_US the pump
  * shuts the valve by itself, so a dead supervisor can never leave a dosing pump unsupervised.
+ *
+ * Hold-on-death: with every latch command the supervisor also says whether the current drug must stop when
+ * nobody supervises it (HOLD drugs, or the conventional STOP mode). When the supervisor process dies the
+ * kernel closes its connection to this resource manager, and close_ocb latches the valve at once if that
+ * flag was set. This does not depend on how fast the restart manager brings the supervisor back.
  */
 #include <devctl.h>
 #include <errno.h>
@@ -53,6 +58,8 @@ static double g_stored_ml;        /* volume held in a kinked, stretched line */
 static uint32_t g_rng = 12345u;
 static uint64_t g_last_kick_us;   /* last latch command from the supervisor; 0 until the first one */
 static uint64_t g_last_step_us;
+static iofunc_ocb_t *g_sup_ocb;   /* the supervisor's open of the pump: its close means the supervisor is gone */
+static int g_hold_on_death;
 
 static iofunc_attr_t g_attr;
 static resmgr_connect_funcs_t g_connect;
@@ -151,9 +158,12 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
             pthread_mutex_unlock(&g_mtx);
             return EPERM;                       /* only the supervisor may open or close the valve */
         }
-        uint8_t v = *(uint8_t *)data;
+        uint8_t raw = *(uint8_t *)data;
+        uint8_t v = raw & LF_LATCH_CLOSE;
         pthread_mutex_lock(&g_mtx);
         g_last_kick_us = lf_now_us();
+        g_sup_ocb = ocb;
+        g_hold_on_death = (raw & LF_LATCH_HOLD_ON_DEATH) != 0;
         if (!v) g_st.deadman = 0;
         g_st.latch = v ? 1 : 0;
         if (g_st.latch)
@@ -183,6 +193,25 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
     return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + nbytes);
 }
 
+static int io_close_ocb(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *vocb)
+{
+    iofunc_ocb_t *ocb = vocb;
+    pthread_mutex_lock(&g_mtx);
+    if (ocb == g_sup_ocb) {
+        g_sup_ocb = NULL;
+        if (g_hold_on_death && !g_st.latch) {
+            uint64_t now = lf_now_us();
+            g_st.latch = 1;
+            g_st.deadman = 1;
+            g_st.motor = 0.0f;
+            g_st.suplost_count++;
+            g_st.suplost_us = now;
+        }
+    }
+    pthread_mutex_unlock(&g_mtx);
+    return iofunc_close_ocb_default(ctp, reserved, ocb);
+}
+
 static int on_tick(message_context_t *ctp, int code, unsigned flags, void *handle)
 {
     (void)ctp; (void)code; (void)flags; (void)handle;
@@ -209,6 +238,7 @@ int main(void)
 
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &g_connect, _RESMGR_IO_NFUNCS, &g_io);
     g_io.devctl = io_devctl;
+    g_io.close_ocb = io_close_ocb;
     iofunc_attr_init(&g_attr, S_IFCHR | 0666, NULL, NULL);
 
     resmgr_attr_t rattr;

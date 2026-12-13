@@ -42,7 +42,7 @@
 
 /* ---- pump modes and alarms -------------------------------------------- */
 enum { LF_MODE_IDLE = 0, LF_MODE_RUN = 1, LF_MODE_BOLUS = 2, LF_MODE_ALARM = 3, LF_MODE_SAFE = 4 };
-enum { LF_ALARM_NONE = 0, LF_ALARM_OCCLUSION = 1, LF_ALARM_EMPTY = 2, LF_ALARM_WATCHDOG = 3, LF_ALARM_OVERRATE = 4, LF_ALARM_NOFLOW = 5 };
+enum { LF_ALARM_NONE = 0, LF_ALARM_OCCLUSION = 1, LF_ALARM_EMPTY = 2, LF_ALARM_WATCHDOG = 3, LF_ALARM_OVERRATE = 4, LF_ALARM_NOFLOW = 5, LF_ALARM_REPEATED = 6 };
 /* supervisor modes = experiment arms */
 enum { LF_SUP_NONE = 0, LF_SUP_STOP = 1, LF_SUP_DRUG = 2 };
 enum { LF_SCHED_RT = 0, LF_SCHED_FAIR = 1 };
@@ -63,7 +63,8 @@ typedef struct {
     uint32_t denied;        /* latch commands refused because the sender is not the supervisor */
     uint64_t deadman_us;    /* CLOCK_MONOTONIC (us) of the last dead-man latch */
     uint32_t deadman_gap_us;/* supervisor silence when the dead-man fired (us) */
-    uint32_t pad2;
+    uint32_t suplost_count; /* supervisor connection closed (process died) while hold-on-death was armed */
+    uint64_t suplost_us;    /* CLOCK_MONOTONIC (us) of the last such latch */
 } lf_plant_state_t;
 
 /* Dead-man: the pump shuts the valve by itself when the supervisor has not refreshed the latch for this long. */
@@ -80,7 +81,9 @@ typedef struct {
  * this header stays free of QNX headers (host unit tests include it too). */
 #define LF_DCMD_READ_NR    1
 #define LF_DCMD_MOTOR_NR   2
-#define LF_DCMD_LATCH_NR   3    /* uint8: 1 closes the valve. Only inf-safety sends it. */
+#define LF_DCMD_LATCH_NR   3    /* uint8: bit0 closes the valve, bit1 arms hold-on-death. Only inf-safety sends it. */
+#define LF_LATCH_CLOSE     0x01
+#define LF_LATCH_HOLD_ON_DEATH 0x02  /* the pump closes the valve the instant the supervisor's connection closes */
 #define LF_DCMD_OCCLUDE_NR 4    /* uint8: injected tube kink. Only inf-chaos sends it.   */
 #define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill, from the gateway.  */
 
@@ -111,7 +114,7 @@ typedef struct {
 /* ---- messages to the fault injector ------------------------------------ */
 enum { LF_FAULT_KILL_CTL = 1, LF_FAULT_HANG_CTL, LF_FAULT_CPU_HOG, LF_FAULT_KILL_GATEWAY,
        LF_FAULT_OCCLUDE, LF_FAULT_CLEAR, LF_FAULT_BOUNCE, LF_FAULT_KILL_PLANT, LF_FAULT_SUITE,
-       LF_FAULT_KILL_SAFETY, LF_FAULT_ROGUE_LATCH };
+       LF_FAULT_KILL_SAFETY, LF_FAULT_ROGUE_LATCH, LF_FAULT_CORRUPT_STATE };
 
 typedef struct {
     uint16_t type;
@@ -138,7 +141,8 @@ enum {
     LF_EV_RECOVERED, LF_EV_FAULT, LF_EV_OCCLUSION, LF_EV_ALARM_CLEAR, LF_EV_SCHED,
     LF_EV_DEADLINE, LF_EV_HOG_START, LF_EV_HOG_STOP, LF_EV_LATCH_RELEASE, LF_EV_RATE,
     LF_EV_OVERRATE, LF_EV_EPISODE_END, LF_EV_DRUG, LF_EV_SUPMODE, LF_EV_NOFLOW,
-    LF_EV_POLICY_BLOCK, LF_EV_POLICY_HOLE, LF_EV_DEADMAN, LF_EV_SUP_ADOPT
+    LF_EV_POLICY_BLOCK, LF_EV_POLICY_HOLE, LF_EV_DEADMAN, LF_EV_SUP_ADOPT,
+    LF_EV_STORM, LF_EV_SHM_BAD, LF_EV_SUP_LOST
 };
 
 typedef struct {
@@ -167,6 +171,8 @@ typedef struct {
     uint8_t  mode, alarm, sched, running;
     uint32_t boots;
     uint32_t rate_fix_seen;  /* last supervisor rate fix applied; survives a warm restart */
+    uint32_t seq;            /* bumped on every seal                          */
+    uint32_t crc;            /* CRC-32 of every field above; checked before a warm restart trusts the block */
 } lf_ctl_state_t;
 
 #define LF_RESULTS 64
@@ -227,6 +233,12 @@ typedef struct {
     volatile uint32_t stalls;       /* machine stalls the supervisor discounted (emulation) */
     volatile uint32_t ack_gen;      /* hold generation the nurse acknowledged: only a hold the
                                        controller has already shown can be acknowledged */
+    /* ---- repeated-fault cap, owned by inf-safety ---- */
+    volatile uint8_t  storm;        /* 1: repeated faults, every drug is held until acknowledged */
+    uint8_t  pad4[3];
+    volatile uint32_t storm_count;  /* times the cap fired                              */
+    volatile uint32_t storm_reset_seq; /* test harness: each suite run is an independent fault */
+    volatile uint32_t shm_bad;      /* controller blocks that failed the CRC check      */
 } lf_shm_t;
 
 #endif

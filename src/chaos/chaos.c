@@ -128,6 +128,7 @@ static int wait_episode(uint64_t head0, int max_ms)
 
 static void baseline(void)
 {
+    g_shm->storm_reset_seq++;          /* each run is an independent fault: the repeated-fault cap starts over */
     ctl_cmd(LF_CMD_ACK_ALARM, 0);
     ctl_cmd(LF_CMD_SET_RATE, g_shm->order_rate);
     ctl_cmd(LF_CMD_START, 0);
@@ -198,6 +199,14 @@ static int apply(const lf_fault_t *f)
         return pid > 0 ? kill(pid, SIGKILL) : -1;
     case LF_FAULT_ROGUE_LATCH:
         return rogue_latch();
+    case LF_FAULT_CORRUPT_STATE:
+        /* a controller bug scribbles over its own state, then the controller dies of it */
+        pid = g_shm->procs[LF_P_CTL].pid;
+        if (pid <= 0) return -1;
+        kill(pid, SIGSTOP);
+        g_shm->ctl.integ = 512.0f;
+        g_shm->ctl.rate_set = g_shm->order_rate * 37.0f;
+        return kill(pid, SIGKILL);
     case LF_FAULT_CPU_HOG: {
         if (g_hog_run) return -EBUSY;
         pthread_t t;

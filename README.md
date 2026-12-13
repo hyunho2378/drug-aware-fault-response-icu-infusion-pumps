@@ -68,7 +68,7 @@ flowchart LR
 | Priority-driven scheduling, SCHED_FIFO and SCHED_RR (demotion test) | [`src/common/lf_util.c`](src/common/lf_util.c), [`src/ctl/ctl.c`](src/ctl/ctl.c) |
 | POSIX shared memory with release/acquire publication | [`src/common/lf_util.c`](src/common/lf_util.c), [`src/common/lf_common.h`](src/common/lf_common.h) |
 | `spawn()` and `waitpid()` supervision | [`src/safety/safety.c`](src/safety/safety.c) |
-| slog2 logging (`slogf`) so logging never delays the heartbeat | [`src/safety/safety.c`](src/safety/safety.c) |
+| slog2 logging (`slog2_register()`, `slog2f()`) into a memory buffer, so logging never delays the heartbeat | [`src/safety/safety.c`](src/safety/safety.c) |
 
 ## Platform hardening
 
@@ -78,6 +78,9 @@ Only the supervisor may close or open the valve, and the supervisor itself is re
 - The pump resource manager checks the sender of every latch devctl with `iofunc_client_info_ext()` (`src/plant/plant.c`). Only the supervisor (euid 0) passes; any other process gets `EPERM`. The `rogue_latch` fault tries exactly this from the fault injector and is logged as "Blocked by policy".
 - Operator acknowledges reach the supervisor as a QNX message (`lf_ack_t`) and are accepted only from the supervisor's own uid or the dashboard uid.
 - System Launch and Monitor (`slm`, priority 57, `scripts/target/slm.xml`) restarts `inf-safety` if it dies. The restarted supervisor rebuilds its state from shared memory and keeps the valve shut until the controller is READY plus 5 clean heartbeats.
+- Hold-on-death in the pump: every latch command also carries a flag that says whether the current drug must stop without supervision (HOLD drugs, Stop mode, an open hold, the repeated-fault cap). When the supervisor process dies the kernel closes its connection to the pump resource manager, and `close_ocb` shuts the valve at once if the flag is set. The pump open uses `O_CLOEXEC` so spawned children never keep that connection alive. Measured: insulin latched after 20 of 20 supervisor kills, norepinephrine kept flowing after 20 of 20 (`docs/proof/safety-death.log`, `tests/safety_death_proof.sh`).
+- Repeated-fault cap: a 4th controller restart within 60 s, or fault gaps (RESUME drugs) or over-delivery (any drug) adding up to more than 3 times the drug budget within 10 minutes, switch every drug to HOLD with alarm "Repeated fault" until a nurse acknowledges (`lf_storm_*` in `src/common/lf_ledger.c`, `docs/proof/storm-crc.log`).
+- Controller state integrity: the controller seals its shared-memory block with a sequence number and CRC-32 after every control step and command. A restarted controller that finds a bad CRC starts cold from the prescribed order, and the supervisor counts the event. With an integrator of 512 and a rate of 37 times the order written into the block, the new controller ran at the 5 mL/h order (`docs/proof/storm-crc.log`).
 - Dead-man in the pump: if the supervisor stops refreshing the latch for 45 ms, the pump closes the valve on its next 5 ms step. The `kill_safety` fault exercises this; evidence in `docs/proof/safety-restart.log`.
 
 ## Quick start

@@ -23,10 +23,10 @@ $(OUT)/inf-plant: src/plant/plant.c $(COMMON) src/common/lf_common.h | $(OUT)
 	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/plant/plant.c $(COMMON) -lm
 
 $(OUT)/inf-ctl: src/ctl/ctl.c src/ctl/pid.h $(COMMON) src/common/lf_common.h | $(OUT)
-	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/ctl/ctl.c $(COMMON) -lm
+	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/ctl/ctl.c src/common/lf_ledger.c $(COMMON) -lm
 
 $(OUT)/inf-safety: src/safety/safety.c src/common/lf_ledger.c src/common/lf_ledger.h src/common/lf_drugs.h $(COMMON) src/common/lf_common.h | $(OUT)
-	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/safety/safety.c src/common/lf_ledger.c $(COMMON)
+	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/safety/safety.c src/common/lf_ledger.c $(COMMON) -lslog2
 
 $(OUT)/inf-gateway: src/gateway/gateway.c $(COMMON) src/common/lf_common.h | $(OUT)
 	$(QCC) -V$(VARIANT) $(CFLAGS) -o $@ src/gateway/gateway.c $(COMMON) -lsocket

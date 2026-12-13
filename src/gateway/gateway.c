@@ -135,9 +135,10 @@ static void json_state(sbuf_t *b, uint64_t *sample_cursor, uint64_t *event_curso
     const lf_ctl_state_t *c = &g_shm->ctl;
     sb_add(b, ",\"ctl\":{\"rate\":%.1f,\"mode\":%u,\"alarm\":%u,\"sched\":%u,\"running\":%u,\"boots\":%u,\"bolus\":%.3f}",
            c->rate_set, c->mode, c->alarm, c->sched, c->running, c->boots, c->bolus_left_ml);
-    sb_add(b, ",\"stat\":{\"cycles\":%u,\"dmiss\":%u,\"jmiss\":%u,\"trips\":%u,\"trip_us\":%u,\"recover_ms\":%u,\"hb_gap\":%u,\"stalls\":%u}",
+    sb_add(b, ",\"stat\":{\"cycles\":%u,\"dmiss\":%u,\"jmiss\":%u,\"trips\":%u,\"trip_us\":%u,\"recover_ms\":%u,\"hb_gap\":%u,\"stalls\":%u,\"storm\":%u,\"storm_count\":%u,\"shm_bad\":%u}",
            g_shm->cycles_total, g_shm->deadline_misses, g_shm->jitter_misses, g_shm->trips,
-           g_shm->last_trip_us, g_shm->last_recover_ms, g_shm->hb_last_gap_us, g_shm->stalls);
+           g_shm->last_trip_us, g_shm->last_recover_ms, g_shm->hb_last_gap_us, g_shm->stalls,
+           (unsigned)g_shm->storm, g_shm->storm_count, g_shm->shm_bad);
 
     sb_add(b, ",\"procs\":[");
     int first = 1;
@@ -291,6 +292,7 @@ static void api_cmd(int fd, const char *q)
     else if (!strcmp(t, "resetstats")) {
         g_shm->deadline_misses = 0;
         g_shm->jitter_misses = 0;
+        g_shm->storm_reset_seq++;
         reply(fd, 200, "application/json", "{\"ok\":1}", 8);
         return;
     } else if (!strcmp(t, "refill")) {
@@ -328,6 +330,7 @@ static void api_fault(int fd, const char *q)
     else if (!strcmp(t, "suite")) f.type = LF_FAULT_SUITE;
     else if (!strcmp(t, "kill_safety")) f.type = LF_FAULT_KILL_SAFETY;
     else if (!strcmp(t, "rogue_latch")) f.type = LF_FAULT_ROGUE_LATCH;
+    else if (!strcmp(t, "corrupt_state")) f.type = LF_FAULT_CORRUPT_STATE;
     else { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"type\"}", 21); return; }
     int32_t res = -1;
     int rc = send_msg(LF_NAME_CHAOS, &f, sizeof(f), &res, sizeof(res));
@@ -345,8 +348,8 @@ static pthread_mutex_t g_jmtx = PTHREAD_MUTEX_INITIALIZER;
 static const char *fault_name(int f)
 {
     static const char *n[] = { "none", "kill_ctl", "hang_ctl", "cpu_hog", "kill_gateway", "occlude", "clear", "bounce",
-                               "kill_plant", "suite", "kill_safety", "rogue_latch" };
-    return f >= 0 && f < 12 ? n[f] : "other";
+                               "kill_plant", "suite", "kill_safety", "rogue_latch", "corrupt_state" };
+    return f >= 0 && f < (int)(sizeof(n) / sizeof(n[0])) ? n[f] : "other";
 }
 
 static const char *reason_name(int r)

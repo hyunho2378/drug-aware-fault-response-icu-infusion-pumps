@@ -38,8 +38,7 @@
 #include <sys/iomsg.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
-#include <sys/slog.h>
-#include <sys/slogcodes.h>
+#include <sys/slog2.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -77,6 +76,23 @@ static uint64_t g_ev_seen;
 static uint64_t g_cap_release_at_us;
 static int g_ready_seen;       /* READY from the current controller instance; older heartbeats do not count */
 static uint32_t g_deadman_seen;
+static uint32_t g_suplost_seen;
+static lf_storm_t g_storm;
+static uint32_t g_storm_reset_seen;
+static slog2_buffer_t g_slog;
+static void storm_on(const char *why);
+
+static void slog_init(void)
+{
+    slog2_buffer_set_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.buffer_set_name = "inf-safety";
+    cfg.num_buffers = 1;
+    cfg.verbosity_level = SLOG2_INFO;
+    cfg.buffer_config[0].buffer_name = "supervisor";
+    cfg.buffer_config[0].num_pages = 4;
+    if (slog2_register(&cfg, &g_slog, 0) != 0) g_slog = NULL;
+}
 /* the hold decision lives here; sup_hold, sup_hold_gen and ack_gen in shared memory are copies for display */
 static int g_hold;
 static uint32_t g_hold_gen, g_ack_gen;
@@ -102,7 +118,7 @@ static void logf_(const char *fmt, ...)
         printf("inf-safety: %s\n", buf);
         fflush(stdout);
     }
-    slogf(_SLOG_SETCODE(_SLOGC_TEST, 0), _SLOG_INFO, "infusion: %s", buf);
+    if (g_slog) slog2f(g_slog, 0, SLOG2_INFO, "%s", buf);
 }
 
 static pid_t start_child(child_t *c)
@@ -126,7 +142,11 @@ static pid_t start_child(child_t *c)
     p->restarts = restarts;
     c->restart_at_us = 0;
     c->adopted = 0;
-    if (c->idx == LF_P_CTL) g_ctl_spawn_us = lf_now_us();
+    if (c->idx == LF_P_CTL) {
+        g_ctl_spawn_us = lf_now_us();
+        if (restarts > 0 && g_shm->sup_mode != LF_SUP_NONE && lf_storm_restart(&g_storm, g_ctl_spawn_us))
+            storm_on("controller restarted 4 times in 60 s");
+    }
     lf_event(g_shm, LF_EV_PROC_START, c->idx, pid, restarts);
     logf_("started %s pid %d", c->bin, pid);
     return pid;
@@ -135,7 +155,9 @@ static pid_t start_child(child_t *c)
 static int pump_open(void)
 {
     if (g_pump_fd < 0)
-        g_pump_fd = open(LF_PUMP_PATH, O_RDWR);
+        /* close-on-exec: a spawned child must not inherit this open, or the pump would not see the
+         * supervisor's connection close when it dies (hold-on-death) */
+        g_pump_fd = open(LF_PUMP_PATH, O_RDWR | O_CLOEXEC);
     return g_pump_fd;
 }
 
@@ -145,13 +167,16 @@ static void pump_reset(void)
     g_pump_fd = -1;                               /* the pump driver restarted: open it again */
 }
 
+static int hold_on_death(void);
+
 /* Returns 0 only when the pump confirmed the new latch state. */
 static int pump_latch(int latch)
 {
     g_latch_want = latch;
     for (int attempt = 0; attempt < 2; attempt++) {
         if (pump_open() < 0) return -1;
-        uint8_t v = (uint8_t)(latch ? 1 : 0);
+        uint8_t v = (uint8_t)(latch ? LF_LATCH_CLOSE : 0);
+        if (hold_on_death()) v |= LF_LATCH_HOLD_ON_DEATH;      /* the pump shuts the valve if this process dies */
         if (devctl(g_pump_fd, LF_DCMD_LATCH, &v, sizeof(v), NULL) == EOK)
             return 0;
         pump_reset();
@@ -174,7 +199,27 @@ static const lf_drug_t *cur_drug(void)
 
 static int resume_allowed(void)
 {
-    return !lf_trip_holds(g_shm->sup_mode, g_shm->drug);
+    return !g_storm.active && !lf_trip_holds(g_shm->sup_mode, g_shm->drug);
+}
+
+/* Without a supervisor nothing can score or hold the infusion: HOLD drugs, STOP mode, an open hold and the
+ * repeated-fault cap all mean "stop". NONE mode has no supervision by definition. */
+static int hold_on_death(void)
+{
+    if (!g_shm || g_shm->sup_mode == LF_SUP_NONE) return 0;
+    return g_hold || !resume_allowed();
+}
+
+static void hold_start(int alarm);
+static void storm_on(const char *why)
+{
+    g_shm->storm = 1;
+    g_shm->storm_count++;
+    lf_event(g_shm, LF_EV_STORM, LF_P_SAFETY, (int32_t)g_shm->storm_count, g_shm->drug);
+    logf_("repeated faults (%s): every drug held until acknowledged", why);
+    g_latch_want = 1;
+    pump_latch(1);
+    hold_start(LF_ALARM_REPEATED);
 }
 
 /* Keep the valve latched until a nurse acknowledges. The controller reads sup_hold, shows the alarm and
@@ -217,6 +262,11 @@ static void ledger_tick(uint64_t now)
         if (!resume_allowed()) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }   /* always a new generation */
         logf_("dead-man fired after %u us of supervisor silence", st.deadman_gap_us);
     }
+    if (st.suplost_count != g_suplost_seen) {
+        g_suplost_seen = st.suplost_count;           /* our own connection to the pump was reset */
+        lf_event(g_shm, LF_EV_SUP_LOST, LF_P_PLANT, 0, (int32_t)st.suplost_count);
+        if (!g_hold) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }
+    }
     int mismatch = st.latch != (uint8_t)g_latch_want;
     if (pump_latch(g_latch_want) == 0 && mismatch)
         logf_("latch re-applied (%d)", g_latch_want);
@@ -251,8 +301,11 @@ static void ledger_tick(uint64_t now)
         if (d->policy == LF_POL_RESUME && g_shm->ctl.running && !g_hold) g_cap_release_at_us = now + 200000;
         else hold_start(LF_ALARM_OVERRATE);
     }
-    if (f & LF_LG_EPEND)
+    if (f & LF_LG_EPEND) {
         publish_result(&res);
+        if (g_shm->sup_mode != LF_SUP_NONE && lf_storm_episode(&g_storm, now, res.drug, res.gap_s, res.over_ml))
+            storm_on("fault gap or over-delivery above 3 x the drug budget in 10 min");
+    }
 
     if (g_cap_release_at_us && now >= g_cap_release_at_us && g_state == 0 && !g_hold) {
         if (!resume_allowed()) { hold_start(LF_ALARM_OVERRATE); }   /* drug or mode changed meanwhile */
@@ -265,6 +318,7 @@ static void ledger_tick(uint64_t now)
     if (lf_hold_may_release(g_hold, g_state != 0, g_ack_gen, g_hold_gen)) {
         g_hold = 0;                                  /* cleared before the valve opens: a restart in between keeps it shut */
         __atomic_store_n(&g_shm->sup_hold, 0, __ATOMIC_RELEASE);
+        if (g_storm.active) { lf_storm_clear(&g_storm); g_shm->storm = 0; }   /* the nurse has seen the pattern */
         if (pump_latch(0) == 0) {
             lf_event(g_shm, LF_EV_LATCH_RELEASE, LF_P_SAFETY, 2, 0);
             logf_("acknowledged: latch released");
@@ -314,6 +368,7 @@ static void trip(const char *why, int ctl_dead)
          * writing its block is race free; the hold flag keeps it that way after the restart. */
         g_shm->ctl.alarm = LF_ALARM_WATCHDOG;
         g_shm->ctl.mode = LF_MODE_ALARM;
+        lf_ctl_seal(&g_shm->ctl);
         hold_start(LF_ALARM_WATCHDOG);
     }
     (void)latched;                                  /* an unconfirmed latch is re-applied every tick */
@@ -330,6 +385,12 @@ static void child_died(int i, pid_t pid, int code)
     lf_event(g_shm, LF_EV_PROC_DIED, g_children[i].idx, pid, code);
     logf_("%s (pid %d) died", g_children[i].bin, pid);
     if (g_children[i].idx == LF_P_CTL) {
+        if (!lf_ctl_valid(&g_shm->ctl)) {
+            /* the dead controller left a block that fails its CRC: the new one cold-starts from the order */
+            g_shm->shm_bad++;
+            lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_shm->ctl.seq, 0);
+            logf_("controller state failed its CRC check: next controller cold-starts from the order");
+        }
         if (g_shm->sup_mode == LF_SUP_NONE)
             start_child(&g_children[i]);          /* plain process restart, no valve action */
         else if (g_state == 0)
@@ -390,7 +451,16 @@ static void adopt(void)
     int pump_ok = 0;
     for (int i = 0; i < 40 && !(pump_ok = pump_read(&st) == 0); i++) usleep(5000);
     g_deadman_seen = st.deadman_count;
+    g_suplost_seen = st.suplost_count;
+    if (g_shm->storm) g_storm.active = 1;
+    g_storm_reset_seen = g_shm->storm_reset_seq;
     now = lf_now_us();
+    /* the pump latched the valve the moment the previous instance died (hold-on-death): use that time */
+    if (st.latch && st.suplost_us > st.deadman_us) {
+        st.deadman_us = st.suplost_us;
+        st.deadman_gap_us = 0;
+        lf_event(g_shm, LF_EV_SUP_LOST, LF_P_PLANT, 0, (int32_t)st.suplost_count);
+    }
 
     /* the outage is a fault episode: start it at the injected kill if there was one */
     lf_ledger_t *L = &g_shm->ledger;
@@ -454,6 +524,14 @@ static void tick(void)
         g_shm->stalls++;
     }
     last_tick = now;
+    if (g_shm->storm_reset_seq != g_storm_reset_seen) {
+        /* test harness: each suite run is an independent fault, so restart and episode counts start over */
+        g_storm_reset_seen = g_shm->storm_reset_seq;
+        int was = g_storm.active;
+        lf_storm_clear(&g_storm);
+        g_storm.active = was && g_hold;          /* an open repeated-fault hold still needs its acknowledge */
+        if (!g_storm.active) g_shm->storm = 0;
+    }
     scan_events(now);                  /* open the fault episode before a trip can open an anonymous one */
     reap();
 
@@ -490,6 +568,7 @@ int main(int argc, char **argv)
     if (argc > 2) g_uidir = argv[2];
     signal(SIGPIPE, SIG_IGN);
     lf_set_sched(LF_PRIO_SAFETY, SCHED_FIFO);
+    slog_init();
 
     /* a telemetry block with a dead supervisor in it means slm restarted us: adopt instead of rebooting */
     int adopting = 0;
@@ -527,7 +606,7 @@ int main(int argc, char **argv)
     } else {
         start_child(&g_children[0]);          /* plant first, so the device exists */
         for (int i = 0; i < 100 && g_pump_fd < 0; i++) {
-            g_pump_fd = open(LF_PUMP_PATH, O_RDWR);
+            g_pump_fd = open(LF_PUMP_PATH, O_RDWR | O_CLOEXEC);
             if (g_pump_fd < 0) usleep(50000);
         }
         start_child(&g_children[1]);

@@ -273,6 +273,49 @@ static void test_reasons(void)
     CHECK(lf_ledger_reason(NOREPI, 0, 0.5f, 0.0f, 20, 1, 0, 0) == LF_RS_TIMING_TRIP, "REASON: an episode without a fault is a timing trip");
 }
 
+static void test_storm(void)
+{
+    lf_storm_t st; lf_storm_clear(&st);
+    const uint64_t S = 1000000ull;
+    int on = 0;
+    for (int k = 0; k < 3; k++) on |= lf_storm_restart(&st, (uint64_t)(k * 10) * S);
+    CHECK(on == 0 && !st.active, "storm: 3 restarts in 60 s keep automatic resumption");
+    CHECK(lf_storm_restart(&st, 35 * S) == 1 && st.active, "storm: the 4th restart within 60 s holds every drug");
+    lf_storm_clear(&st);
+    for (int k = 0; k < 4; k++) lf_storm_restart(&st, (uint64_t)(k * 25) * S);
+    CHECK(!st.active, "storm: 4 restarts spread over 75 s do not trip the cap");
+    lf_storm_clear(&st);
+    CHECK(lf_storm_episode(&st, 1 * S, NOREPI, 0.9f, 0.0f) == 0, "storm: one 0.9 s gap is inside 3 x 1.0 s");
+    CHECK(lf_storm_episode(&st, 2 * S, NOREPI, 0.9f, 0.0f) == 0, "storm: 1.8 s total still inside");
+    CHECK(lf_storm_episode(&st, 3 * S, NOREPI, 1.5f, 0.0f) == 1, "storm: 3.3 s of norepinephrine gap in 10 min holds");
+    lf_storm_clear(&st);
+    CHECK(lf_storm_episode(&st, 1 * S, INSULIN, 20.0f, 0.0f) == 0, "storm: insulin gap is expected and not counted");
+    lf_storm_episode(&st, 2 * S, INSULIN, 0.0f, 0.08f);
+    lf_storm_episode(&st, 3 * S, INSULIN, 0.0f, 0.08f);
+    CHECK(st.active, "storm: insulin over-delivery 0.16 mL in 10 min (over 3 x 0.05) holds");
+    lf_storm_clear(&st);
+    lf_storm_episode(&st, 1 * S, NOREPI, 2.0f, 0.0f);
+    CHECK(lf_storm_episode(&st, 700 * S, NOREPI, 2.0f, 0.0f) == 0, "storm: gaps 11 min apart are not summed");
+}
+
+static void test_crc(void)
+{
+    lf_ctl_state_t c; memset(&c, 0, sizeof(c));
+    c.integ = 0.12f; c.rate_set = 5.0f; c.running = 1; c.mode = LF_MODE_RUN;
+    lf_ctl_seal(&c);
+    CHECK(lf_ctl_valid(&c), "crc: a sealed block is valid");
+    uint32_t seq = c.seq;
+    c.integ = 900.0f;
+    CHECK(!lf_ctl_valid(&c), "crc: a corrupted integrator is detected");
+    lf_ctl_seal(&c);
+    CHECK(lf_ctl_valid(&c) && c.seq == seq + 1, "crc: resealing bumps the sequence");
+    c.rate_set = 50.0f;
+    CHECK(!lf_ctl_valid(&c), "crc: a corrupted rate is detected");
+    lf_ctl_state_t z; memset(&z, 0, sizeof(z));
+    CHECK(!lf_ctl_valid(&z), "crc: an all-zero block is not trusted");
+    CHECK(lf_crc32("123456789", 9) == 0xcbf43926u, "crc: IEEE check value");
+}
+
 int main(void)
 {
     test_resume_pass();
@@ -284,6 +327,8 @@ int main(void)
     test_over_floor();
     test_ep_start_resets();
     test_reasons();
+    test_storm();
+    test_crc();
     printf("\n%d passed, %d failed\n", passes, fails);
     return fails ? 1 : 0;
 }

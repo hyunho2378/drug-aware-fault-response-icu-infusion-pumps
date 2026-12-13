@@ -69,4 +69,32 @@ uint8_t lf_ledger_reason(int drug, int fault, float gap_s, float over_ml, uint32
 int     lf_trip_holds(int sup_mode, int drug);
 int     lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen);
 
+/* Repeated-fault cap. Automatic resumption is only safe while faults are rare: more than
+ * LF_STORM_RESTARTS controller restarts in LF_STORM_RESTART_WIN_US, or scored episodes whose gap (RESUME
+ * drugs) or over-delivery (any drug) add up to more than LF_STORM_BUDGET_X times the drug budget within
+ * LF_STORM_EP_WIN_US, switch every drug to HOLD until a nurse acknowledges. */
+#define LF_STORM_RESTARTS       3
+#define LF_STORM_RESTART_WIN_US 60000000ull
+#define LF_STORM_EP_WIN_US      600000000ull
+#define LF_STORM_BUDGET_X       3.0f
+#define LF_STORM_EP_MAX         32
+typedef struct {
+    uint64_t rs[LF_STORM_RESTARTS + 1];
+    int      rs_i, rs_n;
+    uint64_t ep_t[LF_STORM_EP_MAX];
+    float    ep_gap[LF_STORM_EP_MAX], ep_over[LF_STORM_EP_MAX];
+    int      ep_i, ep_n;
+    int      active;
+} lf_storm_t;
+void lf_storm_clear(lf_storm_t *s);
+/* both return 1 when this call switched the cap on */
+int  lf_storm_restart(lf_storm_t *s, uint64_t now);
+int  lf_storm_episode(lf_storm_t *s, uint64_t now, int drug, float gap_s, float over_ml);
+
+/* CRC-32 (IEEE) for the controller state handed over in shared memory */
+uint32_t lf_crc32(const void *p, size_t n);
+/* seal and check the controller block: the CRC covers every field before 'crc' */
+void lf_ctl_seal(lf_ctl_state_t *c);
+int  lf_ctl_valid(const lf_ctl_state_t *c);
+
 #endif

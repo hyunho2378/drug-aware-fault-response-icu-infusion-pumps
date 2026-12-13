@@ -33,6 +33,7 @@
 #include "../common/lf_common.h"
 #include "../common/lf_util.h"
 #include "pid.h"
+#include "../common/lf_ledger.h"
 
 #define LF_DCMD_READ   __DIOF(_DCMD_MISC, LF_DCMD_READ_NR, lf_plant_state_t)
 #define LF_DCMD_MOTOR  __DIOT(_DCMD_MISC, LF_DCMD_MOTOR_NR, float)
@@ -164,6 +165,7 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
     r->alarm = g_st->alarm;
     r->sched = g_st->sched;
     r->rate_set = g_st->rate_set;
+    lf_ctl_seal(g_st);
     return r->status;
 }
 
@@ -228,6 +230,7 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
 
     set_motor(motor);
     g_st->integ = g_pid.integ;
+    lf_ctl_seal(g_st);                 /* a restarted controller trusts this block only if the CRC matches */
 
     /* telemetry sample */
     uint32_t cycle_us = (uint32_t)cycles_to_us(ClockCycles() - t_start_cycles);
@@ -287,10 +290,25 @@ int main(void)
 
     lf_pid_init(&g_pid, 1.0f, 8.0f, 0.0f, -FLOW_MAX_ML_H, FLOW_MAX_ML_H);
     int warm = g_st->boots > 0;
+    if (warm && !lf_ctl_valid(g_st)) {
+        /* the dead instance left a corrupted block: start cold from the prescribed order. Only the running
+         * flag is kept when it is a clean 0 or 1; the supervisor still needs 5 clean heartbeats to reopen. */
+        int run = g_st->running == 1;
+        lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_st->seq, 1);
+        g_st->integ = 0.0f;
+        g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 0.0f;
+        g_st->bolus_left_ml = 0.0f;
+        g_st->running = (uint8_t)run;
+        g_st->mode = run ? LF_MODE_RUN : LF_MODE_IDLE;
+        g_st->alarm = LF_ALARM_NONE;
+        g_st->sched = LF_SCHED_RT;
+        g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
+    }
     g_pid.integ = warm ? g_st->integ : 0.0f;
     if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 60.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0; }
     g_st->boots++;
     if (!warm) g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);   /* warm: a pending fix still applies */
+    lf_ctl_seal(g_st);
 
     name_attach_t *att = name_attach(NULL, LF_NAME_CTL, 0);
     if (!att) { perror("inf-ctl: name_attach"); return 1; }

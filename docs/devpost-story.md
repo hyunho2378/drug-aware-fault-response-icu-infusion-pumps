@@ -28,7 +28,11 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 - Heartbeats and timer ticks are pulses with explicit priorities. The supervisor, pump and fault injector use `_NTO_CHF_FIXED_PRIORITY` channels, so a starved client cannot lower the watchdog's priority.
 - The valve has one writer: one devctl code per actuator, and only the supervisor sends LATCH.
 - Shared memory carries telemetry and the ledger, published with release/acquire ordering.
-- The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2.
+- The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2 with `slog2_register()` and `slog2f()`.
+- System Launch and Monitor (`slm`) restarts the supervisor itself. The restarted instance adopts the running processes from shared memory.
+- Controller, gateway and fault injector drop root at start with `procmgr_ability()` and `setuid()`. The pump resource manager checks every latch command with `iofunc_client_info_ext()`, so only the supervisor can move the valve; the `rogue_latch` fault proves the refusal.
+- The pump has two last lines of defence: a 45 ms dead-man if the supervisor goes silent, and hold-on-death, which shuts the valve in `close_ocb` the moment a dead supervisor's connection closes while a HOLD drug runs.
+- A repeated-fault cap turns every drug into HOLD after a 4th controller restart in 60 s, and the controller's shared state carries a CRC-32 so a corrupted block is never resumed from.
 - The dashboard is React, fed by server-sent events at 20 Hz.
 - The supervisor mode is a runtime switch (None, Stop, Drug-aware), so the same binaries produce all three arms of the experiment.
 
@@ -37,6 +41,7 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 - Our first version reopened the valve for insulin about 50 ms after a restart, because the latch release looked only at controller health. An independent code review caught it. Holds now carry a generation number, and only an acknowledge of that generation opens the valve.
 - The fault injector and the supervisor shared one read-modify-write devctl, so the injector could have reopened a latched valve. We split the device interface into one command per actuator.
 - Float volume counters lost every step at 2 mL/h once the counter passed 16 mL. All volumes are now double, with a unit test at 70 mL.
+- Killing the supervisor first left insulin dosing in 18 of 20 runs, because the restart manager was faster than the dead-man. Hold-on-death in the pump made it 20 of 20. A second bug hid behind it: spawned children inherited the supervisor's pump connection, so its close never reached the pump until we opened it with `O_CLOEXEC`.
 - A kinked line at 5 mL/h never reaches the pressure alarm within the 1 s budget. The supervisor now raises a no-flow event from measured delivery once the budget is used up.
 
 ## Accomplishments that we're proud of
@@ -45,7 +50,9 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 - Drug-aware mode passed norepinephrine controller faults 39 of 39 times with a median gap of 0.000 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget.
 - Insulin stayed latched for 12 s with no acknowledge, a start without acknowledge was refused, and only the acknowledge opened the valve (docs/proof/hold-proof.log).
 - With the rate cap, a 10 x key bounce over-delivered 0.0023 mL of norepinephrine. Without supervision it was 0.114 mL.
-- Two rounds of independent review found 27 issues. All are fixed, and 46 host unit tests cover the ledger and hold rules.
+- Supervisor killed 20 times per drug: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20.
+- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses every budget we tried up to 5 s (docs/proof/sensitivity-v3.md).
+- Independent reviews found and we fixed 39 issues over three rounds; 69 host unit tests cover the ledger, hold, repeated-fault and CRC rules.
 
 ## What we learned
 
@@ -57,7 +64,8 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 
 - Interviews with ICU nurses and pump firmware engineers to replace our budget targets with values from practice.
 - A 5-second glance test of the dashboard with nursing students.
-- Security policy per process and System Launch and Monitor for the supervisor itself.
+- A full secpol policy for the image, replacing the per-process uid and ability drop.
+- A run on a real ARM board with a physical pump mechanism.
 - More drugs and per-patient budgets set at order entry.
 
 ## Built with

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <string.h>
 #include "lf_ledger.h"
 
@@ -193,4 +194,63 @@ int lf_trip_holds(int sup_mode, int drug)
 int lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen)
 {
     return sup_hold && !recovering && ack_gen == hold_gen;
+}
+
+/* ---- repeated-fault cap ---- */
+void lf_storm_clear(lf_storm_t *s)
+{
+    memset(s, 0, sizeof(*s));
+}
+
+int lf_storm_restart(lf_storm_t *s, uint64_t now)
+{
+    s->rs[s->rs_i] = now;
+    s->rs_i = (s->rs_i + 1) % (LF_STORM_RESTARTS + 1);
+    if (s->rs_n < LF_STORM_RESTARTS + 1) s->rs_n++;
+    if (s->active || s->rs_n <= LF_STORM_RESTARTS) return 0;
+    /* the oldest of the last RESTARTS+1 restarts is where rs_i now points */
+    uint64_t oldest = s->rs[s->rs_i];
+    if (now - oldest <= LF_STORM_RESTART_WIN_US) { s->active = 1; return 1; }
+    return 0;
+}
+
+int lf_storm_episode(lf_storm_t *s, uint64_t now, int drug, float gap_s, float over_ml)
+{
+    const lf_drug_t *d = drug_of(drug);
+    s->ep_t[s->ep_i] = now;
+    s->ep_gap[s->ep_i] = d->policy == LF_POL_RESUME ? gap_s : 0.0f;   /* a HOLD drug is meant to stop */
+    s->ep_over[s->ep_i] = over_ml;
+    s->ep_i = (s->ep_i + 1) % LF_STORM_EP_MAX;
+    if (s->ep_n < LF_STORM_EP_MAX) s->ep_n++;
+    if (s->active) return 0;
+    float g = 0.0f, o = 0.0f;
+    for (int k = 0; k < s->ep_n; k++) {
+        if (now - s->ep_t[k] > LF_STORM_EP_WIN_US) continue;
+        g += s->ep_gap[k];
+        o += s->ep_over[k];
+    }
+    if (g > LF_STORM_BUDGET_X * d->gap_budget_s || o > LF_STORM_BUDGET_X * d->over_budget_ml) { s->active = 1; return 1; }
+    return 0;
+}
+
+uint32_t lf_crc32(const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    uint32_t c = 0xffffffffu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= b[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+void lf_ctl_seal(lf_ctl_state_t *c)
+{
+    c->seq++;
+    c->crc = lf_crc32(c, offsetof(lf_ctl_state_t, crc));
+}
+
+int lf_ctl_valid(const lf_ctl_state_t *c)
+{
+    return c->crc == lf_crc32(c, offsetof(lf_ctl_state_t, crc));
 }
