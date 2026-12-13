@@ -32,19 +32,19 @@ export function describe(e, procs) {
     case 8: return { text: `Occlusion alarm at ${e.a} kPa`, tone: 'warn' };
     case 9: return { text: 'Alarm acknowledged', tone: 'neutral' };
     case 10: return { text: e.a === 0 ? 'Controller scheduling: real time, FIFO 50' : 'Controller scheduling: fair share, RR 9', tone: 'warn' };
-    case 11: return { text: `Control step took ${fixed(e.a / 1000, 1)} ms, limit ${fixed(limits.deadlineUs / 1000, 1)} ms`, tone: 'bad' };
+    case 11: return { text: `Control step ${fixed(e.a / 1000, 1)} ms`, tone: 'bad' };
     case 12: return { text: `CPU hogs on ${e.a} cores for ${e.b} s at priority 30`, tone: 'bad' };
     case 13: return { text: 'CPU hogs stopped', tone: 'neutral' };
     case 14: return { text: 'Safety latch released', tone: 'neutral' };
     case 15: return { text: `Rate set to ${fixed(e.a / 10, 1)} mL/h`, tone: 'neutral' };
-    case 16: return { text: 'Over rate, valve closed', tone: 'bad' };
+    case 16: return { text: 'Over rate', tone: 'bad' };
     case 17: return { text: 'Fault scored', tone: 'neutral' };
     case 18: return { text: 'Drug changed', tone: 'neutral' };
     case 19: return { text: 'Supervisor mode changed', tone: 'neutral' };
     case 20: return { text: `No flow for ${fixed(e.a / 1000, 1)} s`, tone: 'bad' };
     case 21: return { text: 'Blocked by policy', tone: 'good' };
     case 22: return { text: 'Latch not blocked', tone: 'bad' };
-    case 23: return { text: 'Supervisor silent, valve closed', tone: 'bad' };
+    case 23: return { text: 'Supervisor silent', tone: 'bad' };
     case 24: return { text: `Supervisor restarted by slm (${e.b})`, tone: 'warn' };
     default: return { text: `Event ${e.code}`, tone: 'neutral' };
   }

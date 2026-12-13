@@ -5,7 +5,7 @@ import { ALARM, fixed } from './format.js';
 export const PROCS = [
   { i: 0, key: 'plant', label: 'Pump', exe: 'lf-plant', role: 'Pump hardware', group: 'plant' },
   { i: 1, key: 'ctl', label: 'Controller', exe: 'lf-ctl', role: 'PID rate loop, 10 ms', group: 'control' },
-  { i: 2, key: 'safety', label: 'Supervisor', exe: 'lf-safety', role: 'Watchdog, dose ledger, rate cap', group: 'control' },
+  { i: 2, key: 'safety', label: 'Supervisor', exe: 'lf-safety', role: 'Watchdog and dose ledger', group: 'control' },
   { i: 3, key: 'gateway', label: 'Dashboard server', exe: 'lf-gateway', role: 'HTTP and event stream', group: 'services' },
   { i: 4, key: 'chaos', label: 'Fault injector', exe: 'lf-chaos', role: 'Kills, freezes and starves processes', group: 'services' },
 ];

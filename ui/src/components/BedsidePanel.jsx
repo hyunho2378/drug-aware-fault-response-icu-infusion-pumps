@@ -81,7 +81,7 @@ function Card({ c, onDetails, onDismiss, focused }) {
   const word = {
     infusing: `Infusing ${fixed(c.flow, 1)} mL/h`,
     recovered: `Infusing ${fixed(c.flow, 1)} mL/h`,
-    held: 'Held, valve closed',
+    held: 'Held',
     noflow: `No flow ${fixed(c.noflowS, 1)} s`,
     stopped: 'Stopped',
   }[state];
@@ -128,7 +128,7 @@ function Card({ c, onDetails, onDismiss, focused }) {
         <div className="bed-brief quiet">
           <div className="bed-recovered">
             <strong>Recovered {ago(c.up - c.recT)}</strong>
-            <span className="num">Gap {fixed(c.gap, 3)} s, {c.gap <= drug.gap ? 'within' : 'over'} max {fixed(drug.gap, 1)} s</span>
+            <span className="num">Gap {fixed(c.gap, 3)} s  max {fixed(drug.gap, 1)} s</span>
           </div>
           <button className="btn" onClick={() => onDismiss(c.recKey)}><Check />BP checked</button>
         </div>

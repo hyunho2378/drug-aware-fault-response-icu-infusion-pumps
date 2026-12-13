@@ -20,7 +20,7 @@ export function delivery(s) {
   let f = 0;
   for (let i = rows.length - n; i < rows.length; i++) f += Math.max(0, rows[i][2]);
   const flow = n ? f / n : 0;
-  if (d?.plant?.latch === 1) return { key: 'held', text: 'Held, valve closed', tone: 'bad', flow };
+  if (d?.plant?.latch === 1) return { key: 'held', text: 'Held', tone: 'bad', flow };
   if (d?.ctl?.running !== 1) return { key: 'stopped', text: 'Stopped', tone: '', flow };
   if (flow < 0.05) return { key: 'noflow', text: 'No flow', tone: 'bad', flow };
   return { key: 'infusing', text: `Infusing ${fixed(flow, 1)} mL/h`, tone: 'good', flow };
