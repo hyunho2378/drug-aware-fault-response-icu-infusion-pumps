@@ -1,0 +1,65 @@
+# Design decisions
+
+## 1. The safe state depends on the drug
+
+Every pump manual we read (BD Alaris, Plum 360, Baxter Spectrum IQ, Fresenius Agilia SP, B. Braun Infusomat Space, Mindray BeneFusion, Graseby MI20) stops the infusion on a software or system error. For a vasopressor that stop is the hazard; for insulin or a sedative it is the safe state. The supervisor therefore reads one policy field per drug (Resume or Hold) and two budgets that turn "was the response right" into numbers.
+
+## 2. Separate processes, one writer per actuator
+
+| Process | Priority | Owns |
+|---|---|---|
+| inf-safety | 58 FIFO | watchdog, valve latch, dose ledger, rate cap, process restart |
+| inf-plant | 56 | pump hardware model behind `/dev/infusion/pump` |
+| inf-ctl | 50 FIFO | 100 Hz flow PID, motor command |
+| inf-chaos | 40 | fault injection, test suite |
+| inf-gateway | 35 | HTTP API, SSE stream, journal |
+
+- The valve latch has one writer: inf-safety. The pump device takes one devctl per command (LATCH, MOTOR, OCCLUDE, REFILL), so the fault injector can kink the line but cannot reach the latch.
+- inf-safety re-applies the latch it wants on every tick, so a restarted pump driver cannot come back with the valve open.
+- The supervisor never writes the controller's state block while the controller runs. It raises requests (`sup_hold`, `sup_alarm`, `rate_fix_seq`) that the controller follows.
+
+## 3. Watchdog and restart
+
+- The controller sends a heartbeat pulse every 10 ms at a fixed priority of 58, so a starved controller cannot slow the supervisor that watches it.
+- 35 ms without a heartbeat, or a dead controller reported by `waitpid`, latches the valve and restarts the controller with `spawn()`.
+- The controller keeps its integrator, rate and bolus state in shared memory, so a restart continues where it stopped.
+- Heartbeats count only after READY from the new instance. After 5 clean heartbeats the controller is healthy again.
+- A controller that dies while recovering, or is not healthy after 2 s, is restarted again with the valve latched.
+
+## 4. Hold until this exact hold is acknowledged
+
+- Every hold gets a new generation number. The controller shows the alarm and records the generation it showed; an acknowledge writes that generation back.
+- The valve opens only when the acknowledged generation equals the current hold. An acknowledge that was in flight when a new hold started cannot open it.
+- Start and bolus are refused while a hold or alarm is active.
+
+## 5. Dose ledger
+
+- Runs inside inf-safety every 5 ms and reads the delivered volume from the pump device.
+- Gap: time while infusing is intended and the 50 ms rate is below half of the order.
+- Over-delivery: summed in 50 ms blocks, each adding max(0, delivered minus expected), so ripple cancels and separate bursts add up.
+- An episode starts at a fault or trip and ends after 2 s back within 20% of the order, or after an acknowledge for held lines, or at a 10 s timeout.
+- The ledger is plain C without QNX headers ([`src/common/lf_ledger.c`](../src/common/lf_ledger.c)) and runs in host unit tests.
+
+## 6. Rate cap independent of the controller
+
+- Limit: order x cap while infusing, 1.2 x bolus rate during a bolus, 1 mL/h while stopped (free flow).
+- Above the limit for 100 ms, the valve closes. Resume drugs get the order written back and reopen after 200 ms; Hold drugs stay held.
+- A 0.6 s grace follows a deliberate change of order, so motor lag is not counted as overdose.
+
+## 7. Comparison arms built in
+
+The supervisor mode is a runtime switch, so the same binaries produce all three arms of the experiment:
+
+- None: no watchdog, a dead controller is restarted without touching the valve.
+- Stop: latch and wait for a nurse for every drug, as current pumps do.
+- Drug-aware: the policy from the drug table.
+
+## 8. Measurement
+
+Only our own processes' `CLOCK_MONOTONIC` readings are reported: gap, over-delivery, time to latch and time to resume. See [proof/README.md](proof/README.md).
+
+## 9. Dashboard
+
+- The first thing on screen is the drug, whether it is going in, and the two budget numbers against their maximum.
+- When a hold is active, the next action ("Resume infusion") sits next to those numbers at every screen width.
+- Fault injection lives in the Tests view, away from the monitoring view.

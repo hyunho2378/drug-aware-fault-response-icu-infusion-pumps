@@ -1,0 +1,8 @@
+<!-- QNX System Launch and Monitor: starts the supervisor and restarts it whenever it dies.
+     The supervisor starts and watches every other process of the pump. -->
+<SLM:system>
+  <SLM:component name="inf-safety">
+    <SLM:command>/data/infusion/bin/inf-safety</SLM:command>
+    <SLM:args>/data/infusion/bin /data/infusion/ui</SLM:args>
+  </SLM:component>
+</SLM:system>

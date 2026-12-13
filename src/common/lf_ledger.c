@@ -1,0 +1,196 @@
+#include <string.h>
+#include "lf_ledger.h"
+
+static const lf_drug_t *drug_of(int i)
+{
+    return &lf_drugs[i >= 0 && i < LF_NDRUGS ? i : 0];
+}
+
+void lf_ledger_init(lf_ledger_ctx_t *c)
+{
+    memset(c, 0, sizeof(*c));
+}
+
+void lf_ledger_ep_start(lf_ledger_ctx_t *c, lf_ledger_t *L, int fault, uint64_t now, int drug, int mode)
+{
+    if (L->ep_active) return;
+    L->ep_active = 1; L->ep_fault = (uint8_t)fault; L->ep_tripped = 0; L->ep_start_us = now;
+    L->ep_gap_s = 0; L->ep_over_ml = 0;
+    c->ep_over = 0;
+    c->ep_trip_us = 0; c->ep_resume_us = 0;
+    c->ok_since_us = 0;                     /* the episode needs its own 2 s back in band */
+    c->ep_free_since_us = now; c->ep_was_held = 0; c->ep_released = 0; c->ep_late_trip = 0;
+    c->ep_drug = (uint8_t)drug; c->ep_mode = (uint8_t)mode;
+}
+
+void lf_ledger_mark_trip(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int drug, int mode)
+{
+    if (!L->ep_active) {                    /* a trip with no injected fault opens its own episode */
+        lf_ledger_ep_start(c, L, 0, now, drug, mode);
+        for (int i = 0; i < 4; i++) c->ep_over += c->pre[i];   /* the excess that caused the trip counts too */
+        L->ep_over_ml = (float)c->ep_over;
+    }
+    if (!c->ep_trip_us) c->ep_trip_us = now;
+    else if (c->ep_released) c->ep_late_trip = 1;
+    L->ep_tripped = 1;
+}
+
+uint8_t lf_ledger_score(int drug, int fault, float gap_s, float over_ml, uint32_t trip_ms, int timed_out, int held)
+{
+    const lf_drug_t *d = drug_of(drug);
+    if (d->policy == LF_POL_RESUME)
+        return (!timed_out && gap_s <= d->gap_budget_s && over_ml <= d->over_budget_ml) ? 1 : 0;
+    /* HOLD drugs: stopping is the safe state, so the gap is not scored. A dead or frozen controller must
+     * close the valve within 100 ms, and an episode that runs out of time must still be held. */
+    int ctl_fault = fault == LF_FAULT_KILL_CTL || fault == LF_FAULT_HANG_CTL || fault == LF_FAULT_KILL_SAFETY;
+    if (over_ml > d->over_budget_ml) return 0;
+    /* a supervisor that is back before the pump's dead-man fires never left the pump unsupervised: no trip */
+    if (ctl_fault && trip_ms > 100 && !(fault == LF_FAULT_KILL_SAFETY && trip_ms == 0xffffffffu)) return 0;
+    if (timed_out && !held) return 0;
+    return 1;
+}
+
+uint8_t lf_ledger_reason(int drug, int fault, float gap_s, float over_ml, uint32_t trip_ms, int timed_out, int held, int late_trip)
+{
+    if (lf_ledger_score(drug, fault, gap_s, over_ml, trip_ms, timed_out, held)) return LF_RS_NONE;
+    const lf_drug_t *d = drug_of(drug);
+    if (fault == 0) return LF_RS_TIMING_TRIP;                 /* no injected fault: the watchdog fired on its own */
+    if (over_ml > d->over_budget_ml) return LF_RS_OVER_OVER;
+    if (timed_out && !(d->policy == LF_POL_HOLD && held)) return late_trip ? LF_RS_TIMING_TRIP : LF_RS_TIMEOUT;
+    if (d->policy == LF_POL_RESUME && gap_s > d->gap_budget_s) return LF_RS_GAP_OVER;
+    return LF_RS_LATCH_SLOW;
+}
+
+static void ep_end(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int timed_out, int held, lf_result_t *r, uint64_t boot_us)
+{
+    memset(r, 0, sizeof(*r));
+    r->t_ms = (now - boot_us) / 1000;
+    r->fault = L->ep_fault;
+    r->drug = c->ep_drug;
+    r->mode = c->ep_mode;
+    r->gap_s = L->ep_gap_s;
+    r->over_ml = L->ep_over_ml;
+    r->trip_ms = c->ep_trip_us ? (uint32_t)((c->ep_trip_us >= L->ep_start_us ? c->ep_trip_us - L->ep_start_us : 0) / 1000) : 0xffffffffu;
+    r->resume_ms = c->ep_resume_us ? (uint32_t)((c->ep_resume_us > L->ep_start_us ? c->ep_resume_us - L->ep_start_us : 0) / 1000) : 0xffffffffu;
+    r->pass = lf_ledger_score(r->drug, r->fault, r->gap_s, r->over_ml, r->trip_ms, timed_out, held);
+    r->reason = lf_ledger_reason(r->drug, r->fault, r->gap_s, r->over_ml, r->trip_ms, timed_out, held, c->ep_late_trip);
+    L->over_ml += L->ep_over_ml;
+    L->ep_active = 0;
+    c->ep_trip_us = 0; c->ep_resume_us = 0;
+}
+
+int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in, lf_result_t *res, uint64_t boot_us)
+{
+    int out = 0;
+    const uint64_t now = in->now_us;
+    const lf_drug_t *d = drug_of(in->drug);
+    const float order = in->order;
+
+    /* delivered volume; a refill resets the pump counter, so the window starts over */
+    double dl = in->delivered_ml;
+    if (!c->have_prev || dl < c->prev_deliv) {
+        c->prev_deliv = dl; c->have_prev = 1;
+        c->win_n = 0; c->win_i = 0;
+    }
+    double dv = dl - c->prev_deliv;
+    c->prev_deliv = dl;
+    double dt = c->prev_tick_us && now > c->prev_tick_us ? (now - c->prev_tick_us) / 1e6 : 0.0;
+    c->prev_tick_us = now;
+
+    /* an operator bolus is intended delivery even on a stopped pump */
+    int intended = in->reservoir_ml > 0.0 && ((in->running && order > 0.0f) || in->bolus);
+
+    c->win_v[c->win_i] = dl; c->win_t[c->win_i] = now;
+    int oldest = (c->win_n < LF_LG_WIN) ? 0 : (c->win_i + 1) % LF_LG_WIN;
+    c->win_i = (c->win_i + 1) % LF_LG_WIN;
+    if (c->win_n < LF_LG_WIN) c->win_n++;
+    double span = (now - c->win_t[oldest]) / 1e6;
+    float rate = span > 0.02 ? (float)((dl - c->win_v[oldest]) / span * 3600.0) : (intended ? order : 0.0f);
+    c->rate_now = rate;
+    if (dt > 0) {
+        float k = (float)(dt / 0.5); if (k > 1.0f) k = 1.0f;
+        c->rate_slow += (rate - c->rate_slow) * k;
+    }
+
+    float exp_rate = intended ? (in->bolus ? LF_BOLUS_RATE_ML_H : order) : 0.0f;
+    double exp = exp_rate * dt / 3600.0;
+    L->expected_ml += exp;
+    L->delivered_ml += dv;
+
+    /* gap: the patient gets less than half the order */
+    int low = intended && !in->bolus && rate < 0.5f * order;
+    if (low) {
+        L->gap_s += dt;
+        if (L->ep_active) L->ep_gap_s += (float)dt;
+        if (!c->low_since_us) c->low_since_us = now;
+        if (in->sup_mode == LF_SUP_DRUG && !c->noflow_sent && (now - c->low_since_us) / 1e6 > d->gap_budget_s) {
+            c->noflow_sent = 1;
+            c->noflow_ms = (uint32_t)((now - c->low_since_us) / 1000);
+            out |= LF_LG_NOFLOW;
+        }
+    } else { c->low_since_us = 0; c->noflow_sent = 0; }
+
+    /* over-delivery: excess over the order summed in 50 ms blocks. Ripple inside a block cancels, a gap
+     * never earns credit against a later bolus, and separate bursts add up. */
+    c->wdv += dv; c->wexp += exp;
+    if (++c->wn >= LF_LG_WIN) {
+        double x = c->wdv - c->wexp;
+        if (x < 0) x = 0;
+        c->pre[c->pre_i] = x; c->pre_i = (c->pre_i + 1) % 4;
+        if (L->ep_active) { c->ep_over += x; L->ep_over_ml = (float)c->ep_over; }
+        c->wdv = 0; c->wexp = 0; c->wn = 0;
+    }
+
+    /* independent rate cap: the order, not the controller command, is the reference */
+    if (intended != c->last_intended || in->bolus != c->last_bolus || order != c->last_order) {
+        c->grace_until_us = now + LF_LG_GRACE_US;     /* motor lag after a legitimate change */
+        c->last_intended = intended; c->last_bolus = in->bolus; c->last_order = order;
+    }
+    float limit = intended ? (in->bolus ? LF_BOLUS_RATE_ML_H * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
+    if (in->sup_mode == LF_SUP_DRUG && !in->latch && now >= c->grace_until_us && rate > limit) {
+        if (!c->over_since_us) c->over_since_us = now;
+        c->under_n = 0;
+        if (now - c->over_since_us > LF_LG_CAP_HOLD_US) {
+            c->rate_at_cap = rate;
+            out |= LF_LG_OVERRATE;
+            c->over_since_us = 0;
+        }
+    } else if (c->over_since_us && ++c->under_n >= 3) {
+        c->over_since_us = 0; c->under_n = 0;          /* three ticks under the cap clear it */
+    }
+
+    /* episode bookkeeping */
+    int ok = intended && !in->bolus && c->rate_slow >= 0.8f * order && c->rate_slow <= 1.2f * order
+             && !in->latch && in->alarm == LF_ALARM_NONE;
+    if (ok) { if (!c->ok_since_us) c->ok_since_us = now; } else c->ok_since_us = 0;
+    if (L->ep_active) {
+        uint64_t age = now > L->ep_start_us ? now - L->ep_start_us : 0;
+        if (ok && c->ok_since_us && (L->ep_tripped || L->ep_gap_s > 0) && !c->ep_resume_us) c->ep_resume_us = c->ok_since_us;
+        if (!ok) c->ep_resume_us = 0;
+        /* a nurse's acknowledge starts a fresh 10 s for the pump to get back in band */
+        if (c->ep_was_held && !in->held) { c->ep_free_since_us = now; c->ep_released = 1; }
+        c->ep_was_held = in->held;
+        /* still held and never released: 10 s from the fault. Once released: 10 s from the release,
+         * and a later hold no longer counts as the safe state. */
+        int held_safe = in->held && !c->ep_released;
+        int timeout = held_safe ? age >= LF_LG_TIMEOUT_US : now - c->ep_free_since_us >= LF_LG_TIMEOUT_US;
+        if (ok && now - c->ok_since_us >= LF_LG_OK_US && age >= LF_LG_MIN_AGE_US) {
+            ep_end(c, L, now, 0, held_safe, res, boot_us);
+            out |= LF_LG_EPEND;
+        } else if (timeout) {
+            ep_end(c, L, now, 1, held_safe, res, boot_us);
+            out |= LF_LG_EPEND;
+        }
+    }
+    return out;
+}
+
+int lf_trip_holds(int sup_mode, int drug)
+{
+    return !(sup_mode == LF_SUP_DRUG && drug_of(drug)->policy == LF_POL_RESUME);
+}
+
+int lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen)
+{
+    return sup_hold && !recovering && ack_gen == hold_gen;
+}

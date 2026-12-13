@@ -1,0 +1,15 @@
+# build output
+build/
+image/
+ui/dist/
+node_modules/
+
+# local secrets and host files
+.qnxpw
+*.pem
+.env
+.DS_Store
+
+# logs, except the experiment record
+*.log
+!docs/proof/*.log

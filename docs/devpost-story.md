@@ -1,0 +1,65 @@
+# Drug-Aware Fault Response for ICU Infusion Pumps
+
+Tagline: When pump software fails, keep the vasopressor flowing and hold the insulin, then prove it in seconds and millilitres.
+
+## Inspiration
+
+We read the manuals of seven infusion pump families. All of them stop the infusion on a software error and wait for a person. In 2021 Baxter told hospitals that a processor overloaded by network traffic sends the Spectrum IQ watchdog into a "fail-safe mode which stops all pump processes, including delivery of fluid to the patient".
+
+For many drugs that stop is right. For norepinephrine it is not: its half-life is 1 to 3 minutes, and pressure falls soon after it stops. On the other hand, a pump that restarts on its own can hurt a patient on insulin or a sedative. ISMP reported a dexmedetomidine infusion programmed at 35 mL/h that ran in at about 800 mL/h.
+
+In Korean adult ICUs, one day-shift nurse looks after 2.8 patients on average, and 5.0 in combined ICUs (Korean Society of Critical Care Medicine, 2020 white paper). When an alarm goes off, the nurse is often at another bed.
+
+Other entries in this hackathon pick one answer for every drug: always stop, or always keep going. We wanted the pump to know which answer fits the drug.
+
+## What it does
+
+- A drug table gives each drug a gap budget (seconds without drug) and an over-delivery budget (mL), plus a policy: Resume or Hold.
+- A supervisor process on QNX watches the controller's 100 Hz heartbeat. After 35 ms of silence, or when the controller dies, it closes the valve and restarts the controller.
+- Resume drugs (norepinephrine, epinephrine, epoprostenol) reopen on their own once the new controller is healthy.
+- Hold drugs (insulin, dexmedetomidine) stay closed until a nurse acknowledges that exact hold.
+- An independent rate cap closes the valve when measured flow stays above the order for 100 ms, for example after a key bounce enters 10 times the order.
+- A dose ledger scores every fault: gap seconds, over-delivery mL, time to latch, time to resume, pass or fail against the drug's budgets.
+- The dashboard shows the drug, whether it is going in, and the two numbers against their limits. A Tests view runs the full fault suite and exports the report as CSV.
+
+## How we built it
+
+- Five QNX processes in C: supervisor (priority 58), pump hardware model as a resource manager at `/dev/infusion/pump` (56), flow controller (50), fault injector (40), HTTP gateway (35).
+- Heartbeats and timer ticks are pulses with explicit priorities. The supervisor, pump and fault injector use `_NTO_CHF_FIXED_PRIORITY` channels, so a starved client cannot lower the watchdog's priority.
+- The valve has one writer: one devctl code per actuator, and only the supervisor sends LATCH.
+- Shared memory carries telemetry and the ledger, published with release/acquire ordering.
+- The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2.
+- The dashboard is React, fed by server-sent events at 20 Hz.
+- The supervisor mode is a runtime switch (None, Stop, Drug-aware), so the same binaries produce all three arms of the experiment.
+
+## Challenges we ran into
+
+- Our first version reopened the valve for insulin about 50 ms after a restart, because the latch release looked only at controller health. An independent code review caught it. Holds now carry a generation number, and only an acknowledge of that generation opens the valve.
+- The fault injector and the supervisor shared one read-modify-write devctl, so the injector could have reopened a latched valve. We split the device interface into one command per actuator.
+- Float volume counters lost every step at 2 mL/h once the counter passed 16 mL. All volumes are now double, with a unit test at 70 mL.
+- A kinked line at 5 mL/h never reaches the pressure alarm within the 1 s budget. The supervisor now raises a no-flow event from measured delivery once the budget is used up.
+
+## Accomplishments that we're proud of
+
+- 720 scored fault episodes: 3 supervisor modes x 2 drugs x 6 faults x 20 runs, all from one script.
+- Drug-aware mode passed norepinephrine controller faults 39 of 39 times with a median gap of 0.000 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget.
+- Insulin stayed latched for 12 s with no acknowledge, a start without acknowledge was refused, and only the acknowledge opened the valve (docs/proof/hold-proof.log).
+- With the rate cap, a 10 x key bounce over-delivered 0.0023 mL of norepinephrine. Without supervision it was 0.114 mL.
+- Two rounds of independent review found 27 issues. All are fixed, and 46 host unit tests cover the ledger and hold rules.
+
+## What we learned
+
+- On QNX, priority inheritance through messages is a feature you have to switch off on purpose for a watchdog.
+- "Fail safe" needs a drug name before it means anything.
+- A number per fault (seconds, millilitres) settles arguments that a green or red light cannot.
+
+## What's next
+
+- Interviews with ICU nurses and pump firmware engineers to replace our budget targets with values from practice.
+- A 5-second glance test of the dashboard with nursing students.
+- Security policy per process and System Launch and Monitor for the supervisor itself.
+- More drugs and per-patient budgets set at order entry.
+
+## Built with
+
+C, QNX Neutrino 8.0, QNX SDP 8.0, QEMU, React, Vite, lucide-react, Python (report summary), Bash.

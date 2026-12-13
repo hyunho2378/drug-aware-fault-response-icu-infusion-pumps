@@ -1,0 +1,614 @@
+/*
+ * inf-safety: supervisor, watchdog and init process of the drug-aware infusion pump.
+ *
+ * It owns the shared telemetry block, starts every other process, and keeps
+ * a heartbeat watchdog on the controller. The rules:
+ *
+ *   1. The controller sends a heartbeat pulse every 10 ms.
+ *   2. If no heartbeat arrives for 35 ms, or the controller process dies,
+ *      the supervisor closes the valve through the pump's safety latch
+ *      before it does anything else. Time from the last good heartbeat to a
+ *      closed valve is measured and shown on the dashboard.
+ *   3. It then restarts the controller. The new instance reloads its state
+ *      from shared memory, reports READY and must send 5 clean heartbeats.
+ *   4. What happens next depends on the drug. RESUME drugs (vasopressors) get
+ *      the latch released at once and keep infusing. HOLD drugs (insulin,
+ *      sedatives) and every drug in STOP mode keep the valve latched until a
+ *      nurse acknowledges: the latch itself is held, not only the alarm.
+ *   5. Gateway and fault injector are restarted when they die, without
+ *      touching the latch. A crashed UI never affects the pump.
+ *   6. The supervisor itself runs under the QNX System Launch and Monitor
+ *      (slm), which restarts it when it dies. While it is gone the pump's
+ *      dead-man timer has already shut the valve (no latch refresh for
+ *      50 ms). The new instance adopts the running processes and the shared
+ *      state instead of starting over, scores the outage as a fault episode
+ *      and then applies the drug rule: RESUME drugs reopen, HOLD drugs wait
+ *      for a nurse.
+ */
+#include <devctl.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/dispatch.h>
+#include <sys/iomsg.h>
+#include <sys/mman.h>
+#include <sys/neutrino.h>
+#include <sys/slog.h>
+#include <sys/slogcodes.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "../common/lf_common.h"
+#include "../common/lf_util.h"
+#include "../common/lf_drugs.h"
+#include "../common/lf_ledger.h"
+
+#define LF_DCMD_READ   __DIOF(_DCMD_MISC, LF_DCMD_READ_NR, lf_plant_state_t)
+#define LF_DCMD_LATCH  __DIOT(_DCMD_MISC, LF_DCMD_LATCH_NR, uint8_t)
+
+extern char **environ;
+
+typedef struct {
+    const char *bin;
+    int idx;
+    int prio;
+    uint64_t restart_at_us;     /* 0 when running */
+    int adopted;                /* started by an earlier supervisor instance: not our child, polled for liveness */
+} child_t;
+
+static lf_shm_t *g_shm;
+static const char *g_bindir = "/opt/infusion/bin";
+static const char *g_uidir  = "/opt/infusion/ui";
+static int g_pump_fd = -1;
+static uint64_t g_last_hb_us;
+static uint32_t g_hb_clean;
+static int g_state;            /* 0 normal, 1 recovering (latched) */
+static uint64_t g_trip_start_us;
+static uint64_t g_ctl_spawn_us;
+static int g_latch_want;       /* the valve state the supervisor wants; re-applied if the pump disagrees */
+static lf_ledger_ctx_t g_lg;
+static uint64_t g_ev_seen;
+static uint64_t g_cap_release_at_us;
+static int g_ready_seen;       /* READY from the current controller instance; older heartbeats do not count */
+static uint32_t g_deadman_seen;
+/* the hold decision lives here; sup_hold, sup_hold_gen and ack_gen in shared memory are copies for display */
+static int g_hold;
+static uint32_t g_hold_gen, g_ack_gen;
+
+static child_t g_children[] = {
+    { "inf-plant",   LF_P_PLANT,   LF_PRIO_PLANT,   0, 0 },
+    { "inf-ctl",     LF_P_CTL,     LF_PRIO_CTL,     0, 0 },
+    { "inf-gateway", LF_P_GATEWAY, LF_PRIO_GATEWAY, 0, 0 },
+    { "inf-chaos",   LF_P_CHAOS,   LF_PRIO_CHAOS,   0, 0 },
+};
+#define NCHILD ((int)(sizeof(g_children) / sizeof(g_children[0])))
+
+static void logf_(const char *fmt, ...)
+{
+    char buf[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    /* The serial console is slow under emulation and the write runs at this process's priority 58:
+     * after boot, log to slog2 (memory) only, so logging never delays the controller's heartbeat. */
+    if (!g_shm || lf_now_us() - g_shm->boot_us < 15000000ull) {
+        printf("inf-safety: %s\n", buf);
+        fflush(stdout);
+    }
+    slogf(_SLOG_SETCODE(_SLOGC_TEST, 0), _SLOG_INFO, "infusion: %s", buf);
+}
+
+static pid_t start_child(child_t *c)
+{
+    char path[128], arg1[160];
+    snprintf(path, sizeof(path), "%s/%s", g_bindir, c->bin);
+    char *argv[4] = { path, NULL, NULL, NULL };
+    if (c->idx == LF_P_GATEWAY) {
+        snprintf(arg1, sizeof(arg1), "%s", g_uidir);
+        argv[1] = arg1;
+    }
+    pid_t pid = spawn(path, 0, NULL, NULL, argv, environ);
+    if (pid < 0) {
+        logf_("cannot start %s: %s", c->bin, strerror(errno));
+        c->restart_at_us = lf_now_us() + 200000;      /* tick() retries, the controller included */
+        return -1;
+    }
+    lf_proc_t *p = &g_shm->procs[c->idx];
+    int restarts = p->restarts + (p->pid ? 1 : 0);
+    lf_proc_register(g_shm, c->idx, c->bin, pid, c->prio, 0);
+    p->restarts = restarts;
+    c->restart_at_us = 0;
+    c->adopted = 0;
+    if (c->idx == LF_P_CTL) g_ctl_spawn_us = lf_now_us();
+    lf_event(g_shm, LF_EV_PROC_START, c->idx, pid, restarts);
+    logf_("started %s pid %d", c->bin, pid);
+    return pid;
+}
+
+static int pump_open(void)
+{
+    if (g_pump_fd < 0)
+        g_pump_fd = open(LF_PUMP_PATH, O_RDWR);
+    return g_pump_fd;
+}
+
+static void pump_reset(void)
+{
+    if (g_pump_fd >= 0) close(g_pump_fd);
+    g_pump_fd = -1;                               /* the pump driver restarted: open it again */
+}
+
+/* Returns 0 only when the pump confirmed the new latch state. */
+static int pump_latch(int latch)
+{
+    g_latch_want = latch;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (pump_open() < 0) return -1;
+        uint8_t v = (uint8_t)(latch ? 1 : 0);
+        if (devctl(g_pump_fd, LF_DCMD_LATCH, &v, sizeof(v), NULL) == EOK)
+            return 0;
+        pump_reset();
+    }
+    return -1;
+}
+
+static int pump_read(lf_plant_state_t *st)
+{
+    if (pump_open() < 0) return -1;
+    if (devctl(g_pump_fd, LF_DCMD_READ, st, sizeof(*st), NULL) != EOK) { pump_reset(); return -1; }
+    return 0;
+}
+
+static const lf_drug_t *cur_drug(void)
+{
+    int i = g_shm->drug;
+    return &lf_drugs[i >= 0 && i < LF_NDRUGS ? i : 0];
+}
+
+static int resume_allowed(void)
+{
+    return !lf_trip_holds(g_shm->sup_mode, g_shm->drug);
+}
+
+/* Keep the valve latched until a nurse acknowledges. The controller reads sup_hold, shows the alarm and
+ * remembers the hold generation it showed; only an acknowledge of that generation opens the valve. */
+static void hold_start(int alarm)
+{
+    g_shm->sup_alarm = (uint8_t)alarm;
+    g_hold = 1;
+    g_hold_gen++;                                                    /* a new hold needs its own acknowledge */
+    __atomic_store_n(&g_shm->sup_hold_gen, g_hold_gen, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_shm->sup_hold, 1, __ATOMIC_RELEASE);
+    g_cap_release_at_us = 0;
+    logf_("valve held until acknowledged (alarm %d)", alarm);
+}
+
+static void publish_result(const lf_result_t *res)
+{
+    uint64_t h = g_shm->result_head;
+    g_shm->results[h % LF_RESULTS] = *res;
+    __atomic_store_n(&g_shm->result_head, h + 1, __ATOMIC_RELEASE);
+    lf_event(g_shm, LF_EV_EPISODE_END, LF_P_SAFETY, (int32_t)(res->gap_s * 1000), (int32_t)(res->over_ml * 1e6f));
+    logf_("episode fault %u drug %s mode %u: gap %.3f s over %.4f mL trip %d ms %s", res->fault,
+          lf_drugs[res->drug < LF_NDRUGS ? res->drug : 0].name, res->mode, res->gap_s, res->over_ml,
+          res->trip_ms == 0xffffffffu ? -1 : (int)res->trip_ms, res->pass ? "PASS" : "FAIL");
+}
+
+static void ledger_tick(uint64_t now)
+{
+    lf_plant_state_t st;
+    if (pump_read(&st) != 0) return;
+
+    /* refresh the latch every tick: this is the pump's dead-man kick, and it also puts the wanted state
+     * back if the pump driver restarted with the valve open */
+    if (st.deadman_count != g_deadman_seen) {
+        /* this supervisor was silent (frozen or starved) long enough for the pump to shut the valve itself.
+         * Treat it like a controller trip: HOLD drugs stay shut for a nurse, RESUME drugs reopen now. */
+        g_deadman_seen = st.deadman_count;
+        lf_event(g_shm, LF_EV_DEADMAN, LF_P_PLANT, (int32_t)st.deadman_gap_us, (int32_t)st.deadman_count);
+        lf_ledger_mark_trip(&g_lg, &g_shm->ledger, st.deadman_us, g_shm->drug, g_shm->sup_mode);
+        if (!resume_allowed()) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }   /* always a new generation */
+        logf_("dead-man fired after %u us of supervisor silence", st.deadman_gap_us);
+    }
+    int mismatch = st.latch != (uint8_t)g_latch_want;
+    if (pump_latch(g_latch_want) == 0 && mismatch)
+        logf_("latch re-applied (%d)", g_latch_want);
+
+    lf_ledger_in_t in;
+    memset(&in, 0, sizeof(in));
+    in.now_us = now;
+    in.delivered_ml = st.delivered_ml;
+    in.reservoir_ml = st.reservoir_ml;
+    in.latch = st.latch;
+    in.running = g_shm->ctl.running;
+    in.alarm = g_shm->ctl.alarm;
+    in.bolus = g_shm->ctl.mode == LF_MODE_BOLUS;
+    in.held = st.latch;                            /* held = valve confirmed latched by the pump */
+    in.order = g_shm->order_rate;
+    in.sup_mode = g_shm->sup_mode;
+    in.drug = g_shm->drug;
+
+    lf_result_t res;
+    int f = lf_ledger_step(&g_lg, &g_shm->ledger, &in, &res, g_shm->boot_us);
+    if (f & LF_LG_NOFLOW)
+        lf_event(g_shm, LF_EV_NOFLOW, LF_P_SAFETY, (int32_t)g_lg.noflow_ms, g_shm->drug);
+    if (f & LF_LG_OVERRATE) {
+        const lf_drug_t *d = cur_drug();
+        /* the decision does not wait for the pump: if the latch cannot be confirmed now, tick re-applies it */
+        int ok = pump_latch(1) == 0;
+        __atomic_add_fetch(&g_shm->rate_fix_seq, 1, __ATOMIC_RELEASE);   /* controller reloads the order */
+        lf_event(g_shm, LF_EV_OVERRATE, LF_P_SAFETY, (int32_t)(g_lg.rate_at_cap * 10), (int32_t)(in.order * 10));
+        logf_("OVERRATE: %.1f mL/h against order %.1f, valve %s", g_lg.rate_at_cap, in.order, ok ? "closed" : "NOT CONFIRMED");
+        lf_ledger_mark_trip(&g_lg, &g_shm->ledger, now, g_shm->drug, g_shm->sup_mode);
+        /* a stopped pump that flows is a hardware fault: hold it for every drug */
+        if (d->policy == LF_POL_RESUME && g_shm->ctl.running && !g_hold) g_cap_release_at_us = now + 200000;
+        else hold_start(LF_ALARM_OVERRATE);
+    }
+    if (f & LF_LG_EPEND)
+        publish_result(&res);
+
+    if (g_cap_release_at_us && now >= g_cap_release_at_us && g_state == 0 && !g_hold) {
+        if (!resume_allowed()) { hold_start(LF_ALARM_OVERRATE); }   /* drug or mode changed meanwhile */
+        else if (pump_latch(0) == 0) {
+            g_cap_release_at_us = 0;
+            lf_event(g_shm, LF_EV_LATCH_RELEASE, LF_P_SAFETY, 1, 0);
+        }
+    }
+    /* operator hold: open the valve only after an acknowledge that came after the hold started */
+    if (lf_hold_may_release(g_hold, g_state != 0, g_ack_gen, g_hold_gen)) {
+        g_hold = 0;                                  /* cleared before the valve opens: a restart in between keeps it shut */
+        __atomic_store_n(&g_shm->sup_hold, 0, __ATOMIC_RELEASE);
+        if (pump_latch(0) == 0) {
+            lf_event(g_shm, LF_EV_LATCH_RELEASE, LF_P_SAFETY, 2, 0);
+            logf_("acknowledged: latch released");
+        }
+    }
+}
+
+static void scan_events(uint64_t now)
+{
+    uint64_t h = __atomic_load_n(&g_shm->event_head, __ATOMIC_ACQUIRE);
+    if (h - g_ev_seen > LF_EVRING) g_ev_seen = h - LF_EVRING;
+    for (; g_ev_seen < h; g_ev_seen++) {
+        const lf_event_t *e = &g_shm->events[g_ev_seen % LF_EVRING];
+        if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != (uint32_t)(g_ev_seen + 1)) {
+            if (h - g_ev_seen <= 8) break;           /* writer still filling it: look again next tick */
+            continue;                                /* writer was killed mid-event: skip the slot */
+        }
+        if (e->code == LF_EV_FAULT && e->a != LF_FAULT_CLEAR && e->a != LF_FAULT_SUITE)
+            lf_ledger_ep_start(&g_lg, &g_shm->ledger, e->a, now, g_shm->drug, g_shm->sup_mode);
+    }
+}
+
+/* the valve must be closed first, everything else afterwards */
+static void trip(const char *why, int ctl_dead)
+{
+    uint64_t t = lf_now_us();
+    int latched = pump_latch(1) == 0;
+    uint32_t to_safe = (uint32_t)(lf_now_us() - (g_last_hb_us ? g_last_hb_us : t));
+    g_shm->trips++;
+    g_shm->last_trip_us = to_safe;
+    g_trip_start_us = g_last_hb_us ? g_last_hb_us : t;
+    g_state = 1;
+    g_hb_clean = 0;
+    lf_event(g_shm, LF_EV_TRIP, LF_P_SAFETY, (int32_t)to_safe, ctl_dead);
+    logf_("TRIP (%s): valve %s %u us after last good heartbeat", why, latched ? "closed" : "NOT CONFIRMED", to_safe);
+
+    child_t *c = &g_children[1];
+    lf_proc_t *p = &g_shm->procs[LF_P_CTL];
+    if (!ctl_dead && p->pid > 0) {
+        kill(p->pid, SIGKILL);
+        if (waitpid(p->pid, NULL, 0) < 0)            /* adopted from an earlier supervisor: not our child */
+            for (int i = 0; i < 100 && kill(p->pid, 0) == 0; i++) usleep(1000);
+    }
+    p->alive = 0;
+    if (!resume_allowed()) {
+        /* conventional pump, or a drug where stopping is the safe state. The controller is dead here, so
+         * writing its block is race free; the hold flag keeps it that way after the restart. */
+        g_shm->ctl.alarm = LF_ALARM_WATCHDOG;
+        g_shm->ctl.mode = LF_MODE_ALARM;
+        hold_start(LF_ALARM_WATCHDOG);
+    }
+    (void)latched;                                  /* an unconfirmed latch is re-applied every tick */
+    lf_ledger_mark_trip(&g_lg, &g_shm->ledger, t, g_shm->drug, g_shm->sup_mode);
+    g_ready_seen = 0;
+    start_child(c);
+}
+
+static void child_died(int i, pid_t pid, int code)
+{
+    lf_proc_t *p = &g_shm->procs[g_children[i].idx];
+    p->alive = 0;
+    g_children[i].adopted = 0;
+    lf_event(g_shm, LF_EV_PROC_DIED, g_children[i].idx, pid, code);
+    logf_("%s (pid %d) died", g_children[i].bin, pid);
+    if (g_children[i].idx == LF_P_CTL) {
+        if (g_shm->sup_mode == LF_SUP_NONE)
+            start_child(&g_children[i]);          /* plain process restart, no valve action */
+        else if (g_state == 0)
+            trip("controller process died", 1);
+        else {
+            g_hb_clean = 0; g_ready_seen = 0;
+            start_child(&g_children[i]);          /* died again while recovering: valve stays latched */
+        }
+    } else {
+        g_children[i].restart_at_us = lf_now_us() + 400000;   /* visible UI outage of about half a second */
+    }
+}
+
+static void reap(void)
+{
+    int st;
+    pid_t pid;
+    while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
+        for (int i = 0; i < NCHILD; i++) {
+            lf_proc_t *p = &g_shm->procs[g_children[i].idx];
+            if (p->pid == pid && p->alive)
+                child_died(i, pid, WIFSIGNALED(st) ? WTERMSIG(st) : WEXITSTATUS(st));
+        }
+    }
+    /* processes adopted from an earlier supervisor instance are not our children: poll them */
+    for (int i = 0; i < NCHILD; i++) {
+        lf_proc_t *p = &g_shm->procs[g_children[i].idx];
+        if (g_children[i].adopted && p->alive && p->pid > 0 && kill(p->pid, 0) == -1 && errno == ESRCH)
+            child_died(i, p->pid, -1);
+    }
+}
+
+/* Restarted by slm after the supervisor died. The pump, controller, server and injector kept running and
+ * the shared block holds the state; take them over instead of starting from scratch. */
+static void adopt(void)
+{
+    uint64_t now = lf_now_us();
+    lf_proc_t *me = &g_shm->procs[LF_P_SAFETY];
+    uint32_t restarts = me->restarts + 1;
+    lf_proc_register(g_shm, LF_P_SAFETY, "inf-safety", getpid(), LF_PRIO_SAFETY, 0);
+    me->restarts = restarts;
+    lf_event(g_shm, LF_EV_SUP_ADOPT, LF_P_SAFETY, getpid(), (int32_t)restarts);
+
+    for (int i = 0; i < NCHILD; i++) {
+        lf_proc_t *p = &g_shm->procs[g_children[i].idx];
+        if (p->pid > 0 && kill(p->pid, 0) == 0) { g_children[i].adopted = 1; p->alive = 1; }
+        else { p->alive = 0; g_children[i].restart_at_us = now; }
+    }
+    g_ctl_spawn_us = now;
+
+    /* hold state carried over; an acknowledge must be sent again to this instance */
+    g_hold = g_shm->sup_hold != 0;
+    g_hold_gen = g_shm->sup_hold_gen;
+    g_ack_gen = 0;
+
+    lf_plant_state_t st;
+    memset(&st, 0, sizeof(st));
+    int pump_ok = 0;
+    for (int i = 0; i < 40 && !(pump_ok = pump_read(&st) == 0); i++) usleep(5000);
+    g_deadman_seen = st.deadman_count;
+    now = lf_now_us();
+
+    /* the outage is a fault episode: start it at the injected kill if there was one */
+    lf_ledger_t *L = &g_shm->ledger;
+    L->ep_active = 0;                  /* the previous instance's open episode cannot be finished */
+    uint64_t h = __atomic_load_n(&g_shm->event_head, __ATOMIC_ACQUIRE);
+    uint64_t start = 0;
+    int fault = 0;
+    for (uint64_t k = h; k > 0 && h - k < 32; k--) {
+        const lf_event_t *e = &g_shm->events[(k - 1) % LF_EVRING];
+        if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != (uint32_t)k) continue;   /* not published */
+        if (e->code != LF_EV_FAULT || e->a == LF_FAULT_CLEAR || e->a == LF_FAULT_SUITE) continue;
+        uint64_t t = g_shm->boot_us + e->t_us;
+        if (now >= t && now - t < 3000000ull) { start = t; fault = e->a; }
+        break;
+    }
+    g_ev_seen = h;
+    int closed = !pump_ok || st.latch;   /* valve shut (dead-man, or a trip of the dead instance) or unknown */
+    if (fault || closed) {
+        lf_ledger_ep_start(&g_lg, L, fault, start ? start : now, g_shm->drug, g_shm->sup_mode);
+        if (st.deadman && st.latch) {
+            lf_event(g_shm, LF_EV_DEADMAN, LF_P_PLANT, (int32_t)st.deadman_gap_us, (int32_t)st.deadman_count);
+            lf_ledger_mark_trip(&g_lg, L, st.deadman_us > L->ep_start_us ? st.deadman_us : L->ep_start_us,
+                                g_shm->drug, g_shm->sup_mode);
+            double gap = now > st.deadman_us ? (now - st.deadman_us) / 1e6 : 0.0;
+            if (g_shm->ctl.running) { L->gap_s += gap; L->ep_gap_s += (float)gap; }
+        } else if (closed) {
+            lf_ledger_mark_trip(&g_lg, L, now, g_shm->drug, g_shm->sup_mode);
+        }
+    }
+
+    if (closed) {
+        /* the valve stays shut until the controller proves itself again: READY and 5 clean heartbeats.
+         * Then RESUME drugs reopen; HOLD drugs and STOP mode wait for a nurse. */
+        g_latch_want = 1;
+        g_state = 1;
+        g_trip_start_us = now;
+        g_hb_clean = 0;
+        g_ready_seen = 0;
+        if (!resume_allowed() && !g_hold) hold_start(LF_ALARM_WATCHDOG);
+    } else {
+        /* back before the dead-man fired: dosing never stopped. The 35 ms watchdog applies from now on;
+         * the controller reconnects within one 10 ms cycle. */
+        g_latch_want = g_hold ? 1 : 0;
+        g_last_hb_us = now;
+    }
+    if (pump_latch(g_latch_want) != 0) logf_("adopt: latch not confirmed, re-applied every tick");
+    logf_("restarted by slm: adopted running processes, valve %s, %s", closed ? "shut" : "open",
+          g_latch_want ? "held until the controller is healthy" : "dosing continues");
+}
+
+static void tick(void)
+{
+    uint64_t now = lf_now_us();
+    /* Same rule as the pump's dead-man: the watchdog counts controller silence only while the supervisor
+     * itself was running. A 5 ms tick that arrives more than 10 ms late means the whole machine stalled
+     * (QEMU emulation pauses the guest), so that time does not count against the controller. */
+    static uint64_t last_tick;
+    if (last_tick && g_last_hb_us && now - last_tick > 5000 + LF_STALL_US) {
+        uint64_t moved = g_last_hb_us + (now - last_tick - 5000);
+        g_last_hb_us = moved < now ? moved : now;
+        g_shm->stalls++;
+    }
+    last_tick = now;
+    scan_events(now);                  /* open the fault episode before a trip can open an anonymous one */
+    reap();
+
+    for (int i = 0; i < NCHILD; i++)
+        if (g_children[i].restart_at_us && now >= g_children[i].restart_at_us)
+            start_child(&g_children[i]);
+
+    /* a restarted controller that never becomes healthy is killed and started again, valve still latched */
+    lf_proc_t *cp = &g_shm->procs[LF_P_CTL];
+    now = lf_now_us();                 /* reap() may have just started the controller: never compare backwards */
+    uint64_t ctl_age = now > g_ctl_spawn_us ? now - g_ctl_spawn_us : 0;
+    if (g_state == 1 && g_hb_clean < 5 && cp->alive && cp->pid > 0 && ctl_age > 2000000) {
+        logf_("restarted controller not healthy after 2 s: restarting it again");
+        kill(cp->pid, SIGKILL);
+        g_ctl_spawn_us = now;
+    }
+    /* a controller that never sends its first heartbeat at all */
+    if (g_shm->sup_mode != LF_SUP_NONE && g_state == 0 && !g_last_hb_us && cp->alive && g_ctl_spawn_us &&
+        ctl_age > 8000000)
+        trip("no first heartbeat", 0);
+
+    ledger_tick(lf_now_us());
+
+    if (g_shm->sup_mode != LF_SUP_NONE && g_state == 0 && g_shm->procs[LF_P_CTL].alive && g_last_hb_us &&
+        now - g_last_hb_us > LF_HB_TIMEOUT_US) {
+        lf_event(g_shm, LF_EV_HB_LOST, LF_P_CTL, (int32_t)(now - g_last_hb_us), 0);
+        trip("heartbeat lost", 0);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1) g_bindir = argv[1];
+    if (argc > 2) g_uidir = argv[2];
+    signal(SIGPIPE, SIG_IGN);
+    lf_set_sched(LF_PRIO_SAFETY, SCHED_FIFO);
+
+    /* a telemetry block with a dead supervisor in it means slm restarted us: adopt instead of rebooting */
+    int adopting = 0;
+    lf_shm_t *old = lf_shm_open(0);
+    if (old && old->magic == LF_MAGIC && old->procs[LF_P_SAFETY].pid > 0 && old->procs[LF_P_SAFETY].pid != getpid()) {
+        if (kill(old->procs[LF_P_SAFETY].pid, 0) == 0) { fprintf(stderr, "inf-safety: already running\n"); return 1; }
+        adopting = 1;
+        g_shm = old;
+    } else {
+        shm_unlink(LF_SHM_NAME);              /* fresh telemetry on every boot */
+        g_shm = lf_shm_open(1);
+    }
+    if (!g_shm) { perror("inf-safety: shared memory"); return 1; }
+    lf_ledger_init(&g_lg);
+    if (!adopting) {
+        lf_proc_register(g_shm, LF_P_SAFETY, "inf-safety", getpid(), LF_PRIO_SAFETY, 0);
+        lf_event(g_shm, LF_EV_BOOT, LF_P_SAFETY, 0, 0);
+        g_shm->sup_mode = LF_SUP_DRUG;
+        g_shm->drug = 0;
+        g_shm->order_rate = lf_drugs[0].rate_ml_h;
+    }
+    mkdir("/data/infusion/var", 0755);
+
+    /* Fixed-priority channel: whoever sends a message or pulse, the supervisor's thread keeps running at
+     * its own priority. Without this a heartbeat from a demoted controller would drag the watchdog down. */
+    int safety_chid = ChannelCreate(_NTO_CHF_DISCONNECT | _NTO_CHF_COID_DISCONNECT | _NTO_CHF_UNBLOCK | _NTO_CHF_FIXED_PRIORITY);
+    if (safety_chid < 0) { perror("inf-safety: ChannelCreate"); return 1; }
+    dispatch_t *safety_dpp = dispatch_create_channel(safety_chid, DISPATCH_FLAG_NOLOCK);
+    if (!safety_dpp) { perror("inf-safety: dispatch_create_channel"); return 1; }
+    name_attach_t *att = name_attach(safety_dpp, LF_NAME_SAFETY, 0);
+    if (!att) { perror("inf-safety: name_attach"); return 1; }
+
+    if (adopting) {
+        adopt();
+    } else {
+        start_child(&g_children[0]);          /* plant first, so the device exists */
+        for (int i = 0; i < 100 && g_pump_fd < 0; i++) {
+            g_pump_fd = open(LF_PUMP_PATH, O_RDWR);
+            if (g_pump_fd < 0) usleep(50000);
+        }
+        start_child(&g_children[1]);
+        start_child(&g_children[2]);
+        start_child(&g_children[3]);
+        /* first latch command arms the pump's dead-man timer: from now on the supervisor refreshes it every 5 ms */
+        if (pump_latch(0) != 0) logf_("pump not reachable at boot; the latch is re-applied once it appears");
+    }
+
+    int coid = ConnectAttach(0, 0, att->chid, _NTO_SIDE_CHANNEL, 0);
+    if (coid < 0) { perror("inf-safety: ConnectAttach"); return 1; }
+    struct sigevent ev;
+    SIGEV_PULSE_INIT(&ev, coid, LF_PRIO_SAFETY, LF_PULSE_TICK, 0);
+    timer_t tid;
+    if (timer_create(CLOCK_MONOTONIC, &ev, &tid) != 0) { perror("inf-safety: timer_create"); return 1; }
+    struct itimerspec it;
+    it.it_value.tv_sec = 0;
+    it.it_value.tv_nsec = 5000000L;
+    it.it_interval = it.it_value;
+    if (timer_settime(tid, 0, &it, NULL) != 0) { perror("inf-safety: timer_settime"); return 1; }
+
+    for (;;) {
+        union { uint16_t type; struct _pulse p; uint8_t raw[256]; } rx;
+        struct _msg_info info;
+        int rcvid = MsgReceive(att->chid, &rx, sizeof(rx), &info);
+        if (rcvid < 0) { if (errno == EINTR) continue; break; }
+        if (rcvid == 0) {
+            switch (rx.p.code) {
+            case LF_PULSE_TICK:
+                tick();
+                break;
+            case LF_PULSE_HEARTBEAT: {
+                uint64_t now = lf_now_us();
+                if (g_last_hb_us)
+                    g_shm->hb_last_gap_us = (uint32_t)(now - g_last_hb_us);
+                g_last_hb_us = now;
+                if (g_state == 1 && g_ready_seen && g_shm->procs[LF_P_CTL].alive && ++g_hb_clean >= 5) {
+                    g_state = 0;
+                    g_shm->last_recover_ms = (uint32_t)((now - g_trip_start_us) / 1000);
+                    lf_event(g_shm, LF_EV_RECOVERED, LF_P_SAFETY, (int32_t)g_shm->last_recover_ms, 0);
+                    if (!g_hold && !resume_allowed()) {
+                        hold_start(LF_ALARM_WATCHDOG);    /* drug or mode changed to HOLD while recovering */
+                        logf_("controller recovered in %u ms, drug now holds: valve stays latched", g_shm->last_recover_ms);
+                    } else if (!g_hold) {
+                        /* RESUME drug: the controller kept its state and dosing goes on */
+                        if (pump_latch(0) == 0)
+                            lf_event(g_shm, LF_EV_LATCH_RELEASE, LF_P_SAFETY, 0, 0);
+                        logf_("controller recovered in %u ms, latch released, infusion resumed", g_shm->last_recover_ms);
+                    } else {
+                        logf_("controller recovered in %u ms, valve stays latched until acknowledged", g_shm->last_recover_ms);
+                    }
+                }
+                break;
+            }
+            case LF_PULSE_READY:
+                g_last_hb_us = lf_now_us();
+                g_hb_clean = 0;
+                g_ready_seen = 1;
+                break;
+            case _PULSE_CODE_DISCONNECT:
+                ConnectDetach(rx.p.scoid);
+                break;
+            }
+            continue;
+        }
+        if (rx.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
+        if (rx.type == LF_CMD_ACK_ALARM && info.msglen >= (int)sizeof(lf_ack_t)) {
+            /* only the controller (or root) may acknowledge; the kernel tells us who sent the message */
+            struct _client_info ci;
+            int ok = ConnectClientInfo(info.scoid, &ci, 0) == 0 && (ci.cred.euid == 0 || ci.cred.euid == LF_UID_CTL);
+            if (!ok) {
+                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, 2);
+                MsgError(rcvid, EPERM);
+                continue;
+            }
+            const lf_ack_t *a = (const lf_ack_t *)rx.raw;
+            g_ack_gen = a->gen;
+            MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
+        MsgError(rcvid, ENOSYS);
+    }
+    return 1;
+}

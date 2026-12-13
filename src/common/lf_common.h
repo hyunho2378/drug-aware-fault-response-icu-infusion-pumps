@@ -1,0 +1,232 @@
+/*
+ * Drug-Aware Fault Response for ICU Infusion Pumps: shared definitions.
+ * Every process in the system includes this header. It defines the wire
+ * format of messages, the devctl interface of the pump hardware simulator,
+ * and the layout of the telemetry block in shared memory.
+ */
+#ifndef LF_COMMON_H
+#define LF_COMMON_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+/* ---- names ---------------------------------------------------------- */
+#define LF_NAME_CTL      "infusion/ctl"       /* name_attach() of controller   */
+#define LF_NAME_SAFETY   "infusion/safety"    /* name_attach() of supervisor   */
+#define LF_NAME_CHAOS    "infusion/chaos"     /* name_attach() of fault injector */
+#define LF_PUMP_PATH     "/dev/infusion/pump" /* resource manager of the pump  */
+#define LF_SHM_NAME      "/infusion_telem"    /* shared telemetry block        */
+
+#define LF_BOLUS_RATE_ML_H 300.0f   /* rate of an operator bolus               */
+#define LF_FREEFLOW_ML_H   1.0f     /* any flow above this while stopped is free flow */
+
+/* ---- scheduling priorities (QNX priorities, 1..63 for user code) ----- */
+#define LF_PRIO_SAFETY   58   /* supervisor and watchdog                       */
+#define LF_PRIO_PLANT    56   /* simulated hardware, must never be starved     */
+#define LF_PRIO_CTL      50   /* dose controller, hard 10 ms deadline          */
+#define LF_PRIO_CHAOS    40   /* fault injector, above the hogs so it can always stop them */
+#define LF_PRIO_HOG      30   /* CPU hog used by the fault injector            */
+#define LF_PRIO_GATEWAY  35   /* HTTP server, above the hogs so the dashboard stays reachable */
+#define LF_PRIO_FAIR      9   /* what the controller gets when "demoted"       */
+
+#define LF_CTL_PERIOD_US 10000      /* controller period: 10 ms (100 Hz)       */
+#define LF_PLANT_PERIOD_US 5000     /* hardware simulator step: 5 ms           */
+#define LF_HB_TIMEOUT_US 35000      /* watchdog: 3 missed beats plus margin    */
+#define LF_DEADLINE_US   2000       /* control step must finish within 2 ms    */
+#define LF_JITTER_LIMIT_US 3000     /* start-time error above this is a miss   */
+
+/* ---- pulse codes (all small, user range starts at _PULSE_CODE_MINAVAIL) -- */
+#define LF_PULSE_TICK       (_PULSE_CODE_MINAVAIL + 1)
+#define LF_PULSE_HEARTBEAT  (_PULSE_CODE_MINAVAIL + 2)
+#define LF_PULSE_READY      (_PULSE_CODE_MINAVAIL + 3)
+
+/* ---- pump modes and alarms -------------------------------------------- */
+enum { LF_MODE_IDLE = 0, LF_MODE_RUN = 1, LF_MODE_BOLUS = 2, LF_MODE_ALARM = 3, LF_MODE_SAFE = 4 };
+enum { LF_ALARM_NONE = 0, LF_ALARM_OCCLUSION = 1, LF_ALARM_EMPTY = 2, LF_ALARM_WATCHDOG = 3, LF_ALARM_OVERRATE = 4, LF_ALARM_NOFLOW = 5 };
+/* supervisor modes = experiment arms */
+enum { LF_SUP_NONE = 0, LF_SUP_STOP = 1, LF_SUP_DRUG = 2 };
+enum { LF_SCHED_RT = 0, LF_SCHED_FAIR = 1 };
+
+/* ---- devctl interface of the pump simulator --------------------------- */
+typedef struct {
+    float   motor;          /* commanded motor 0..1                          */
+    float   flow_ml_h;      /* measured flow (with sensor noise)             */
+    float   pressure_kpa;   /* measured line pressure                        */
+    double  reservoir_ml;   /* remaining volume (double: 2 mL/h steps are below float resolution above 64 mL) */
+    double  delivered_ml;   /* total delivered since reservoir fill          */
+    uint8_t valve_open;     /* 1 when the safety latch is released           */
+    uint8_t latch;          /* 1 when the safety latch forces the valve shut */
+    uint8_t occluded;       /* injected fault: tube kinked                   */
+    uint8_t deadman;        /* 1 while the valve is shut by the dead-man timer */
+    uint64_t steps;         /* number of physics steps so far                */
+    uint32_t deadman_count; /* times the supervisor went silent for LF_DEADMAN_US */
+    uint32_t denied;        /* latch commands refused because the sender is not the supervisor */
+    uint64_t deadman_us;    /* CLOCK_MONOTONIC (us) of the last dead-man latch */
+    uint32_t deadman_gap_us;/* supervisor silence when the dead-man fired (us) */
+    uint32_t pad2;
+} lf_plant_state_t;
+
+/* Dead-man: the pump shuts the valve by itself when the supervisor has not refreshed the latch for this long. */
+#define LF_DEADMAN_US 45000   /* plus one 5 ms pump step: the valve is shut within 50 ms */
+#define LF_STALL_US   10000   /* a periodic task this late means the whole machine stalled, not one process */
+
+/* Process identities. Only the supervisor (and the pump driver itself) keep root; the pump driver refuses
+ * the latch command from any other user id. */
+#define LF_UID_CTL      2010
+#define LF_UID_GATEWAY  2020
+#define LF_UID_CHAOS    2030
+
+/* devctl codes are built in the source files with __DIOT/__DIOF so that
+ * this header stays free of QNX headers (host unit tests include it too). */
+#define LF_DCMD_READ_NR    1
+#define LF_DCMD_MOTOR_NR   2
+#define LF_DCMD_LATCH_NR   3    /* uint8: 1 closes the valve. Only inf-safety sends it. */
+#define LF_DCMD_OCCLUDE_NR 4    /* uint8: injected tube kink. Only inf-chaos sends it.   */
+#define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill, from the gateway.  */
+
+/* ---- messages to the controller ---------------------------------------- */
+enum { LF_CMD_SET_RATE = 1, LF_CMD_BOLUS, LF_CMD_ACK_ALARM, LF_CMD_SET_SCHED,
+       LF_CMD_STATUS, LF_CMD_START, LF_CMD_STOP, LF_CMD_REFILL, LF_CMD_CORRUPT };
+
+typedef struct {
+    uint16_t type;
+    uint16_t pad;
+    float    value;     /* rate mL/h, bolus mL or sched mode                */
+} lf_cmd_t;
+
+/* acknowledge, sent by inf-ctl to inf-safety over QNX message passing; the supervisor checks the sender's
+ * user id, so a process that can write the shared block still cannot fake a nurse's acknowledge */
+typedef struct {
+    uint16_t type;      /* LF_CMD_ACK_ALARM                                  */
+    uint16_t pad;
+    uint32_t gen;       /* hold generation the controller showed             */
+} lf_ack_t;
+
+typedef struct {
+    int32_t status;     /* 0 ok, negative errno style                       */
+    uint8_t mode, alarm, sched, pad;
+    float   rate_set;
+} lf_reply_t;
+
+/* ---- messages to the fault injector ------------------------------------ */
+enum { LF_FAULT_KILL_CTL = 1, LF_FAULT_HANG_CTL, LF_FAULT_CPU_HOG, LF_FAULT_KILL_GATEWAY,
+       LF_FAULT_OCCLUDE, LF_FAULT_CLEAR, LF_FAULT_BOUNCE, LF_FAULT_KILL_PLANT, LF_FAULT_SUITE,
+       LF_FAULT_KILL_SAFETY, LF_FAULT_ROGUE_LATCH };
+
+typedef struct {
+    uint16_t type;
+    uint16_t pad;
+    int32_t  arg;       /* hog: seconds; occlude: 1 on / 0 off              */
+} lf_fault_t;
+
+/* ---- telemetry block ----------------------------------------------------- */
+#define LF_MAGIC    0x494e4634u
+#define LF_RING     1024            /* 10.24 s of history at 100 Hz          */
+#define LF_EVRING   256
+#define LF_MAX_PROCS 6
+
+typedef struct {
+    uint64_t t_us;
+    float    flow_set, flow_meas, pressure, motor;
+    uint32_t cycle_us;      /* execution time of the control step            */
+    int32_t  jitter_us;     /* start time minus ideal start time             */
+    uint8_t  mode, alarm, latch, sched;
+} lf_sample_t;
+
+enum {
+    LF_EV_BOOT = 1, LF_EV_PROC_START, LF_EV_PROC_DIED, LF_EV_HB_LOST, LF_EV_TRIP,
+    LF_EV_RECOVERED, LF_EV_FAULT, LF_EV_OCCLUSION, LF_EV_ALARM_CLEAR, LF_EV_SCHED,
+    LF_EV_DEADLINE, LF_EV_HOG_START, LF_EV_HOG_STOP, LF_EV_LATCH_RELEASE, LF_EV_RATE,
+    LF_EV_OVERRATE, LF_EV_EPISODE_END, LF_EV_DRUG, LF_EV_SUPMODE, LF_EV_NOFLOW,
+    LF_EV_POLICY_BLOCK, LF_EV_POLICY_HOLE, LF_EV_DEADMAN, LF_EV_SUP_ADOPT
+};
+
+typedef struct {
+    uint64_t t_us;
+    uint16_t code;
+    uint8_t  src;           /* index into procs[]                            */
+    uint8_t  pad;
+    int32_t  a, b;
+    volatile uint32_t seq;  /* low 32 bits of (index + 1), stored last with release order */
+} lf_event_t;
+
+enum { LF_P_PLANT = 0, LF_P_CTL, LF_P_SAFETY, LF_P_GATEWAY, LF_P_CHAOS };
+
+typedef struct {
+    char     name[16];
+    int32_t  pid;
+    uint8_t  alive, prio, policy, pad;
+    uint32_t restarts;
+    uint64_t started_us;
+} lf_proc_t;
+
+typedef struct {
+    float    integ;         /* PID integrator, kept so a restart is bumpless */
+    float    rate_set;      /* mL/h                                          */
+    float    bolus_left_ml;
+    uint8_t  mode, alarm, sched, running;
+    uint32_t boots;
+    uint32_t rate_fix_seen;  /* last supervisor rate fix applied; survives a warm restart */
+} lf_ctl_state_t;
+
+#define LF_RESULTS 64
+typedef struct {
+    double   gap_s, over_ml, expected_ml, delivered_ml;     /* whole run      */
+    uint8_t  ep_active, ep_fault, ep_tripped, pad;
+    float    ep_gap_s, ep_over_ml;
+    uint64_t ep_start_us;
+} lf_ledger_t;
+
+typedef struct {
+    uint64_t t_ms;
+    uint8_t  fault, drug, mode, pass;
+    float    gap_s, over_ml;
+    uint32_t trip_ms, resume_ms;     /* 0xffffffff when it did not happen     */
+    uint8_t  reason, pad[3];         /* LF_RS_*: why a run failed, 0 when it passed */
+} lf_result_t;
+
+enum { LF_RS_NONE = 0, LF_RS_GAP_OVER, LF_RS_OVER_OVER, LF_RS_LATCH_SLOW, LF_RS_TIMEOUT, LF_RS_TIMING_TRIP };
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t boot_us;               /* CLOCK_MONOTONIC at creation (us)      */
+    volatile uint64_t sample_head;  /* number of samples ever written        */
+    lf_sample_t samples[LF_RING];
+    volatile uint64_t event_head;
+    lf_event_t events[LF_EVRING];
+    lf_proc_t  procs[LF_MAX_PROCS];
+    lf_ctl_state_t ctl;
+    /* statistics owned by the controller */
+    uint32_t deadline_misses, jitter_misses;
+    uint32_t cycles_total;
+    /* statistics owned by the supervisor */
+    uint32_t trips;
+    uint32_t last_trip_us;          /* detection to valve closed             */
+    uint32_t last_recover_ms;       /* detection to latch released           */
+    uint32_t hb_last_gap_us;
+
+    /* ---- drug-aware fault response ---- */
+    volatile uint8_t sup_mode;      /* LF_SUP_*, written by gateway            */
+    volatile uint8_t drug;          /* index into lf_drugs[]                   */
+    uint8_t  pad2[2];
+    volatile float order_rate;      /* prescribed rate mL/h (the order)        */
+    lf_ledger_t ledger;             /* owned by inf-safety                      */
+    volatile uint64_t result_head;  /* results ever written                    */
+    lf_result_t results[LF_RESULTS];
+    volatile uint64_t journal_head; /* results already appended to the journal by the gateway */
+    volatile uint32_t suite_running, suite_done, suite_total;
+
+    /* ---- operator hold, owned by inf-safety; the controller only reads it ---- */
+    volatile uint8_t  sup_hold;     /* 1: valve latched until a nurse acknowledges     */
+    volatile uint8_t  sup_alarm;    /* alarm code the controller must show while held  */
+    uint8_t  pad3[2];
+    volatile uint32_t sup_hold_gen; /* bumped by inf-safety for every new hold          */
+    volatile uint32_t rate_fix_seq; /* bumped by inf-safety: controller reloads the order */
+    /* ---- owned by the controller ---- */
+    volatile uint32_t stalls;       /* machine stalls the supervisor discounted (emulation) */
+    volatile uint32_t ack_gen;      /* hold generation the nurse acknowledged: only a hold the
+                                       controller has already shown can be acknowledged */
+} lf_shm_t;
+
+#endif

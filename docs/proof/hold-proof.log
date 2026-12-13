@@ -1,0 +1,45 @@
+hold proof 2026-12-13T04:22:40Z target http://127.0.0.1:8080
+before fault:   latch=0 flow=1.50 mL/h mode=1 alarm=0 boots=1 trips=0 drug=Insulin sup_mode=2
+fault kill_ctl: {"ok":1,"rc":0,"res":0}
+t+1s no ack:  latch=1 flow=1.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+2s no ack:  latch=1 flow=0.30 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+3s no ack:  latch=1 flow=-0.30 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+4s no ack:  latch=1 flow=-0.10 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+5s no ack:  latch=1 flow=-0.40 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+6s no ack:  latch=1 flow=-0.80 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+7s no ack:  latch=1 flow=-0.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+8s no ack:  latch=1 flow=0.80 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+9s no ack:  latch=1 flow=0.70 mL/h mode=3 alarm=3 boots=3 trips=2 drug=Insulin sup_mode=2
+t+10s no ack:  latch=1 flow=1.00 mL/h mode=3 alarm=3 boots=3 trips=2 drug=Insulin sup_mode=2
+t+11s no ack:  latch=1 flow=-1.10 mL/h mode=3 alarm=3 boots=3 trips=2 drug=Insulin sup_mode=2
+t+12s no ack:  latch=1 flow=0.60 mL/h mode=3 alarm=3 boots=3 trips=2 drug=Insulin sup_mode=2
+start without ack (must be refused): {"ok":0,"rc":0,"status":-16,"mode":3,"alarm":3,"rate":3.0}
+after refused start: latch=1 flow=-0.10 mL/h mode=3 alarm=3 boots=3 trips=2 drug=Insulin sup_mode=2
+ack:            {"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+t+0.3s after ack: latch=0 flow=2.50 mL/h mode=1 alarm=0 boots=3 trips=2 drug=Insulin sup_mode=2
+t+2s after ack+start: latch=0 flow=2.40 mL/h mode=1 alarm=0 boots=3 trips=2 drug=Insulin sup_mode=2
+--- norepinephrine (RESUME) for contrast
+before fault:   latch=0 flow=6.30 mL/h mode=1 alarm=0 boots=3 trips=2 drug=Norepinephrine sup_mode=2
+fault kill_ctl: {"ok":1,"rc":0,"res":0}
+t+0.3s no ack:  latch=0 flow=6.70 mL/h mode=1 alarm=0 boots=4 trips=3 drug=Norepinephrine sup_mode=2
+t+2.3s no ack:  latch=0 flow=4.40 mL/h mode=1 alarm=0 boots=4 trips=3 drug=Norepinephrine sup_mode=2
+
+--- supervisor log on the QNX target (serial console, same run)
+inf-safety: started inf-ctl pid 282647
+inf-safety: inf-ctl (pid 282647) died
+inf-safety: TRIP (controller process died): valve closed 15638 us after last good heartbeat
+inf-safety: valve held until acknowledged (alarm 3)
+inf-safety: started inf-ctl pid 548866
+inf-safety: controller recovered in 92 ms, valve stays latched until acknowledged
+inf-safety: episode fault 1 drug Insulin mode 2: gap 9.912 s over 0.0000 mL trip 6 ms PASS
+inf-safety: TRIP (heartbeat lost): valve closed 36984 us after last good heartbeat
+inf-safety: valve held until acknowledged (alarm 3)
+inf-safety: started inf-ctl pid 552962
+inf-safety: controller recovered in 131 ms, valve stays latched until acknowledged
+inf-safety: acknowledged: latch released
+inf-safety: episode fault 0 drug Insulin mode 2: gap 6.110 s over 0.0000 mL trip 0 ms PASS
+inf-safety: inf-ctl (pid 552962) died
+inf-safety: TRIP (controller process died): valve closed 11510 us after last good heartbeat
+inf-safety: started inf-ctl pid 557058
+inf-safety: controller recovered in 83 ms, latch released, infusion resumed
+inf-safety: episode fault 1 drug Norepinephrine mode 2: gap 0.000 s over 0.0001 mL trip 0 ms PASS
