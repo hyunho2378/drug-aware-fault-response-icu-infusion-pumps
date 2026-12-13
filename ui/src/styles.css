@@ -490,3 +490,28 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
 }
 .bedside { align-items: stretch; align-content: start; } .bed-word { margin: 0; } .bed-details { margin-top: auto; }
 .budget-link { display: inline-flex; align-items: center; gap: 2px; } .budget-link svg { width: 14px; height: 14px; }
+/* Bedside: card fills the view; status in the middle, numbers and actions at the bottom */
+.bedside { align-content: stretch; grid-auto-rows: minmax(0, 1fr); }
+.bed-card { min-height: 0; overflow: auto; }
+.bed-status { flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: var(--s4); min-height: 0; }
+.bed-card .bed-details { margin-top: 0; }
+.bed-metrics.one { grid-template-columns: minmax(0, 1fr); }
+.bedside .bed-word { font-size: 44px; }
+.bedside.single .bed-head h2 { font-size: 24px; }
+.bedside.single .bed-word { font-size: 64px; }
+.bedside.single .bed-action { font-size: 24px; }
+.bedside.single .bed-events, .bedside.single .bed-events .num { font-size: 18px; }
+.bedside.single .bed-metric { padding: var(--s4) var(--s5); }
+.bedside.single .bed-metric b { font-size: 32px; }
+.bedside.single .bed-steps .btn { height: 56px; font-size: 16px; }
+@media (max-width: 900px) {
+  .bedside { grid-auto-rows: auto; }
+  .bed-status { flex: 0 0 auto; }
+  .bedside .bed-word, .bedside.single .bed-word { font-size: 28px; }
+  .bedside.single .bed-metric b { font-size: 24px; }
+}
+@media (max-width: 900px) {
+  .bedside.single { grid-auto-rows: minmax(0, 1fr); }
+  .bedside.single .bed-status { flex: 1 1 auto; }
+  .bedside.single .bed-word { font-size: 40px; }
+}

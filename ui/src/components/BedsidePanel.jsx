@@ -96,21 +96,25 @@ function Card({ c, onDetails, onDismiss, focused }) {
         <span className="bed-policy">On fault: {drug.policy === HOLD ? 'Hold' : 'Resume'}</span>
       </header>
 
-      <p className={`bed-word tone-${tone}`}>{word}</p>
+      <div className="bed-status">
+        <p className={`bed-word tone-${tone}`}>{word}</p>
+        {state === 'noflow' && <strong className="bed-action">Check line</strong>}
+        {held && (
+          <ul className="bed-events">
+            {c.faultT != null && <li><span className="num">{clock(c.up, c.faultT)}</span>{c.faultCode === 1 || c.faultCode === 2 ? 'Controller fault' : c.faultCode === 10 ? 'Supervisor fault' : FAULT_NAMES[c.faultCode] ?? 'Fault'}</li>}
+            {c.tripMs != null && <li><span className="num">{clock(c.up, c.tripT)}</span>Valve closed in {c.tripMs} ms</li>}
+          </ul>
+        )}
+      </div>
 
       {state === 'noflow' && (
-        <div className="bed-brief">
-          <strong className="bed-action">Check line</strong>
+        <div className="bed-metrics one">
           <Limit label="Gap" value={c.noflowS} unit="s" max={drug.gap} digits={1} bad />
         </div>
       )}
 
       {held && (
-        <div className="bed-brief">
-          <ul className="bed-events">
-            {c.faultT != null && <li><span className="num">{clock(c.up, c.faultT)}</span>{c.faultCode === 1 || c.faultCode === 2 ? 'Controller fault' : c.faultCode === 10 ? 'Supervisor fault' : FAULT_NAMES[c.faultCode] ?? 'Fault'}</li>}
-            {c.tripMs != null && <li><span className="num">{clock(c.up, c.tripT)}</span>Valve closed in {c.tripMs} ms</li>}
-          </ul>
+        <>
           <div className="bed-metrics">
             <Limit label="Over-delivery" value={c.over} unit="mL" max={drug.over} digits={3} bad={c.over > drug.over} />
             <div className="bed-metric"><span>Stopped</span><b className="num">{mmss(c.up - (c.tripT ?? c.faultT ?? c.up))}</b></div>
@@ -121,7 +125,7 @@ function Card({ c, onDetails, onDismiss, focused }) {
             </button>
             <button className="btn primary" disabled={!isConfirmed} onClick={resume}>Resume infusion</button>
           </div>
-        </div>
+        </>
       )}
 
       {state === 'recovered' && (
