@@ -510,3 +510,4 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
   .bed-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .bed-facts > div { padding: var(--s2) var(--s3); }
 }
+.bed-card > :not(.bed-trend) { flex-shrink: 0; }
