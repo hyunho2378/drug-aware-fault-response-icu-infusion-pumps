@@ -506,7 +506,7 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
 .bedside.single .bed-steps .btn { height: 56px; font-size: 16px; }
 @media (max-width: 900px) {
   .bedside { grid-auto-rows: auto; }
-  .bed-status { flex: 0 0 auto; }
+  .bed-status { flex: 1 1 auto; }
   .bedside .bed-word, .bedside.single .bed-word { font-size: 28px; }
   .bedside.single .bed-metric b { font-size: 24px; }
 }
