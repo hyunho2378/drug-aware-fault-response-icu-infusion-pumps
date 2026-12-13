@@ -178,7 +178,7 @@ kbd { display: inline-block; min-width: 20px; padding: 0 var(--s1); border-radiu
 .hud.view { right: var(--inset); top: var(--inset); }
 .hud.view .btn { width: 28px; padding: 0; }
 .hud.view .zoom { min-width: 48px; text-align: center; color: var(--ink2); font-size: var(--t-label); }
-.hud.tools { left: 50%; bottom: var(--inset); translate: -50% 0; width: max-content; max-width: calc(100% - 2 * var(--inset)); flex-wrap: wrap; justify-content: center; }
+.hud.tools { left: 50%; bottom: var(--inset); translate: -50% 0; width: max-content; max-width: calc(100% - 2 * var(--inset)); flex-wrap: nowrap; justify-content: center; }
 .hud.tools .btn { padding: 0 var(--s2); font-size: var(--t-label); }
 .hud.tools .btn svg { color: var(--red); }
 .hud.tools .btn:hover:not(:disabled) svg { color: inherit; }
@@ -341,7 +341,7 @@ a.btn { text-decoration: none; }
 
 .seg button { white-space: nowrap; padding: 0 var(--s2); }
 .dock-head h2, .brand strong, .panel-head h2 { white-space: nowrap; }
-@container canvas (max-width: 699px) {
+@container canvas (max-width: 999px) {
   .hud.tools .btn span { display: none; }
   .hud.tools .btn { width: 32px; padding: 0; }
 }
