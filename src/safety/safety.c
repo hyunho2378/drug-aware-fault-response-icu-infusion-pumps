@@ -95,6 +95,7 @@ static void slog_init(void)
 }
 /* the hold decision lives here; sup_hold, sup_hold_gen and ack_gen in shared memory are copies for display */
 static uint32_t g_denied_seen;
+static int g_storm_skip_ep;               /* the episode that was open when a nurse cleared a repeated-fault hold does not count again */
 static int g_hold;
 static uint32_t g_hold_gen, g_ack_gen;
 
@@ -191,12 +192,6 @@ static int pump_read(lf_plant_state_t *st)
     if (pump_open() < 0) return -1;
     if (devctl(g_pump_fd, LF_DCMD_READ, st, sizeof(*st), NULL) != EOK) { pump_reset(); return -1; }
     return 0;
-}
-
-static const lf_drug_t *cur_drug(void)
-{
-    int i = g_shm->drug;
-    return &lf_drugs[i >= 0 && i < LF_NDRUGS ? i : 0];
 }
 
 static int resume_allowed(void)
@@ -316,7 +311,8 @@ static void ledger_tick(uint64_t now)
     }
     if (f & LF_LG_EPEND) {
         publish_result(&res);
-        if (g_shm->sup_mode != LF_SUP_NONE && lf_storm_episode(&g_storm, now, res.drug, res.gap_s, res.over_ml))
+        if (g_storm_skip_ep) g_storm_skip_ep = 0;
+        else if (g_shm->sup_mode != LF_SUP_NONE && lf_storm_episode(&g_storm, now, res.drug, res.gap_s, res.over_ml))
             storm_on("fault gap or over-delivery above 3 x the drug budget in 10 min");
     }
 
@@ -332,7 +328,10 @@ static void ledger_tick(uint64_t now)
         g_hold = 0;                                  /* cleared before the valve opens: a restart in between keeps it shut */
         g_ack_gen = 0;
         __atomic_store_n(&g_shm->sup_hold, 0, __ATOMIC_RELEASE);
-        if (g_storm.active) { lf_storm_clear(&g_storm); g_shm->storm = 0; }   /* the nurse has seen the pattern */
+        if (g_storm.active) {                        /* the nurse has seen the pattern */
+            lf_storm_clear(&g_storm); g_shm->storm = 0;
+            g_storm_skip_ep = g_shm->ledger.ep_active;
+        }
         if (pump_latch(0) == 0) {
             lf_event(g_shm, LF_EV_LATCH_RELEASE, LF_P_SAFETY, 2, 0);
             logf_("acknowledged: latch released");
