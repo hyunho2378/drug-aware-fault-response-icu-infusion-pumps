@@ -511,3 +511,7 @@ ul.results .res-verdict.fail, ul.results .res-verdict.pass { font-weight: 650; }
   .bed-facts > div { padding: var(--s2) var(--s3); }
 }
 .bed-card > :not(.bed-trend) { flex-shrink: 0; }
+/* Bedside actions keep a fixed width on wide screens instead of stretching across the card */
+.bed-steps { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.bed-steps .btn { flex: 0 0 280px; }
+@media (max-width: 900px) { .bed-steps .btn { flex: 1 1 100%; } }
