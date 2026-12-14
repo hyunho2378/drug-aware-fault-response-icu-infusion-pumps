@@ -1,25 +1,25 @@
-hold proof 2026-12-14T18:39:06Z target http://127.0.0.1:8080
-before fault:   latch=0 flow=4.00 mL/h mode=1 alarm=0 boots=1 trips=0 drug=Insulin sup_mode=2
+hold proof 2026-12-14T21:22:06Z target http://127.0.0.1:8080
+before fault:   latch=0 flow=1.90 mL/h mode=1 alarm=0 boots=14 trips=13 drug=Insulin sup_mode=2
 fault kill_ctl: {"ok":1,"rc":0,"res":0}
-t+1s no ack:  latch=1 flow=-1.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+2s no ack:  latch=1 flow=0.80 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+3s no ack:  latch=1 flow=0.60 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+4s no ack:  latch=1 flow=-0.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+5s no ack:  latch=1 flow=1.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+6s no ack:  latch=1 flow=-0.60 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+7s no ack:  latch=1 flow=0.80 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+8s no ack:  latch=1 flow=-0.10 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+9s no ack:  latch=1 flow=-1.30 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+10s no ack:  latch=1 flow=0.90 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+11s no ack:  latch=1 flow=0.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
-t+12s no ack:  latch=1 flow=1.40 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+t+1s no ack:  latch=1 flow=0.90 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+2s no ack:  latch=1 flow=0.30 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+3s no ack:  latch=1 flow=0.20 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+4s no ack:  latch=1 flow=0.20 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+5s no ack:  latch=1 flow=1.00 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+6s no ack:  latch=1 flow=0.80 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+7s no ack:  latch=1 flow=0.40 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+8s no ack:  latch=1 flow=-0.10 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+9s no ack:  latch=1 flow=0.30 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+10s no ack:  latch=1 flow=0.30 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+11s no ack:  latch=1 flow=-1.30 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
+t+12s no ack:  latch=1 flow=0.40 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
 start without ack (must be refused): {"ok":0,"rc":0,"status":-16,"mode":3,"alarm":3,"rate":3.0}
-after refused start: latch=1 flow=0.20 mL/h mode=3 alarm=3 boots=2 trips=1 drug=Insulin sup_mode=2
+after refused start: latch=1 flow=-0.00 mL/h mode=3 alarm=3 boots=15 trips=14 drug=Insulin sup_mode=2
 ack:            {"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
-t+0.3s after ack: latch=0 flow=2.10 mL/h mode=1 alarm=0 boots=2 trips=1 drug=Insulin sup_mode=2
-t+2s after ack+start: latch=0 flow=2.50 mL/h mode=1 alarm=0 boots=2 trips=1 drug=Insulin sup_mode=2
+t+0.3s after ack: latch=0 flow=4.40 mL/h mode=1 alarm=0 boots=15 trips=14 drug=Insulin sup_mode=2
+t+2s after ack+start: latch=0 flow=4.30 mL/h mode=1 alarm=0 boots=15 trips=14 drug=Insulin sup_mode=2
 --- norepinephrine (RESUME) for contrast
-before fault:   latch=0 flow=6.30 mL/h mode=1 alarm=0 boots=2 trips=1 drug=Norepinephrine sup_mode=2
+before fault:   latch=0 flow=4.80 mL/h mode=1 alarm=0 boots=15 trips=14 drug=Norepinephrine sup_mode=2
 fault kill_ctl: {"ok":1,"rc":0,"res":0}
-t+0.3s no ack:  latch=0 flow=5.00 mL/h mode=1 alarm=0 boots=3 trips=2 drug=Norepinephrine sup_mode=2
-t+2.3s no ack:  latch=0 flow=4.20 mL/h mode=1 alarm=0 boots=3 trips=2 drug=Norepinephrine sup_mode=2
+t+0.3s no ack:  latch=0 flow=6.10 mL/h mode=1 alarm=0 boots=16 trips=15 drug=Norepinephrine sup_mode=2
+t+2.3s no ack:  latch=0 flow=5.20 mL/h mode=1 alarm=0 boots=16 trips=15 drug=Norepinephrine sup_mode=2

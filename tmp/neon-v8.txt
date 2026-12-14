@@ -1,0 +1,80 @@
+(1) 이전 리뷰 항목 판정
+- (a) hold generation / lf_ack_accept 0 / g_storm_skip_ep: FIXED
+  근거: lf_hold_new_gen(src/common/lf_ledger.c:213-218)을 dead-man(src/safety/safety.c:342), suplost(353), trip(461), child_died(498), adopt(548-552)에 적용함. lf_ack_accept가 gen!=0 검사(src/common/lf_ledger.c:208-211). g_storm_skip_ep는 선언(src/safety/safety.c:104), adopt(542), storm_reset(640)에서 0 초기화.
+- (b) S-3 공유 블록 분리: PARTIAL
+  근거: /infusion_sup(root:root 0644)과 /infusion_telem(uid 2010 0644)으로 분리(src/common/lf_util.c:45-77), inf-chaos는 양쪽 RO 매핑·메시지 전환(src/chaos/chaos.c:37-59,285-286), LF_GID_TELEM 제거(src/common/lf_util.c:133). 단 inf-safety가 여전히 inf-ctl 쓰기 가능 g_shm의 ctl.running/mode(src/safety/safety.c:365-367,387), events[](422-436,574-585), boot_us(125,374,581), magic(692)을 입력으로 소비함.
+- (c) RT-1 5ms 루프 내 spawn/waitpid/usleep: FIXED
+  근거: spawn/블로킹 waitpid/usleep을 우선순위 54 spawn_helper 스레드로 이관(src/safety/safety.c:183-233,458,475,745), 루프의 reap()은 WNOHANG만 호출(510). 단 핸드오버에 신규 레이스 도입((3) 참조).
+- (d-1) gateway GET 변경 엔드포인트: FIXED (src/gateway/gateway.c:448,513-521에서 /api/cmd, /api/fault, /api/suite?runs=에 POST 강제 및 OPTIONS 405 반환; 단 405 본문 절단 및 단순 POST CSRF 잔존).
+- (d-2) gateway CORS *: FIXED (src/gateway/gateway.c:230-232,464-465에서 Access-Control-Allow-Origin: * 제거, 513에서 OPTIONS 405 반환).
+- (d-3) pump combined 메시지 차단: PARTIAL (src/plant/plant.c:149가 io_devctl에서 _IO_COMBINE_FLAG만 검사해 _IO_CONNECT_COMBINE/_IO_STAT 뒤 마지막 devctl(플래그 0, ctp->offset>0)을 허용하며 166,176,192의 ctp->size 검사도 offset 미반영).
+- (d-4) CRC 실패 시 running 유지: FIXED (src/ctl/ctl.c:330-342에서 running=0, mode=LF_MODE_ALARM, alarm=LF_ALARM_WATCHDOG, rate_set=order_rate로 초기화).
+- (d-5) gateway journal chown 심볼릭 링크: PARTIAL (src/gateway/gateway.c:550-553이 O_NOFOLLOW+fchown을 쓰나 552가 dfd<0을 무시하고 JOURNAL 전체 경로를 open()해 JOURNAL_DIR 심볼릭 링크를 root가 추적함).
+- (d-6) supervisor 채널 펄스 송신자 검증: PARTIAL (src/safety/safety.c:766-776이 HEARTBEAT/READY/SPAWNED만 검사하고 LF_PULSE_TICK을 누락, euid만 보고 pid 미검사).
+
+(2) 잔존 CRITICAL/HIGH 이슈 및 README 불일치 (v8 신규 도입 버그는 (3) 참조)
+- [CRITICAL] src/safety/safety.c:365-367,387 + src/common/lf_ledger.c:159-164
+  이유: inf-ctl 쓰기 가능 g_shm->ctl.running/mode를 읽어 bolus/running을 600ms 미만 주기로 토글하면 grace_until_us가 무한 연장돼 독립 rate cap이 완전 무력화되고 free-flow 캡도 자동 해제됨.
+  수정: bolus/running 상태를 inf-safety 메시지 경로(g_sup)에서 직접 추적하거나 rate cap 유예 횟수·지속시간을 상한 제한함.
+- [HIGH] src/safety/safety.c:422-436,574-585
+  이유: inf-ctl 쓰기 가능 g_shm->events[]를 supervisor가 다시 읽어 LF_EV_FAULT 에피소드와 adopt()를 구동하므로 inf-ctl이 타 프로세스 이벤트 위조·덮어쓰기 가능함.
+  수정: 이벤트 링을 g_sup로 옮기고 inf-ctl 이벤트는 메시지로 전달하거나, LF_CH_EVENT 수신 시점에 즉시 lf_ledger_ep_start()를 호출함.
+- [HIGH] src/plant/plant.c:149,166,176,192
+  이유: QNX combined 메시지의 마지막 서브메시지는 _IO_COMBINE_FLAG가 0이고 ctp->offset>0이므로 선행 _IO_CONNECT_COMBINE/_IO_STAT 뒤 devctl이 통과하며 ctp->size 검증도 offset 미차감으로 OOB 읽기 가능함.
+  수정: io_devctl에서 (msg->i.combine_len & _IO_COMBINE_FLAG) || ctp->offset != 0이면 ENOSYS를 반환하고 io_open에서 _IO_CONNECT_COMBINE*를 거부함.
+- [HIGH] src/gateway/gateway.c:550-553
+  이유: O_NOFOLLOW는 최종 컴포넌트만 검사하므로 JOURNAL_DIR(/data/infusion/var)에 심볼릭 링크가 있으면 dfd<0인데도 552행 open(JOURNAL,...)이 링크를 따라가 대상 파일을 root 권한으로 생성·fchown함.
+  수정: if (dfd >= 0) 블록 내부에서 openat(dfd, "journal.jsonl", O_RDWR|O_CREAT|O_APPEND|O_NOFOLLOW, 0644)과 fstat(S_ISREG) 확인 후 fchown함.
+- [HIGH] src/gateway/gateway.c:292,298,305,448,519
+  이유: 503 응답 문자열(27바이트)에 길이 29를 넘겨 문자열 리터럴 끝을 2바이트 초과 읽기(OOB)하고, 405 응답(21바이트)에 길이 20을 넘겨 닫는 중괄호가 잘린 잘못된 JSON을 전송함.
+  수정: 매직 길이 대신 sizeof(lit)-1 또는 strlen()을 사용해 정확한 본문 길이를 전달함.
+- [HIGH] src/gateway/gateway.c:514-521
+  이유: 변경 API가 쿼리 파라미터 단순 POST만 검사해 Origin/Sec-Fetch-Site/JSON Content-Type 검증이 없으므로 악성 웹페이지의 <form method="POST">나 no-cors fetch로 CSRF 공격이 가능함.
+  수정: 변경 엔드포인트에 Content-Type: application/json 또는 커스텀 헤더(X-Requested-With) 및 Origin/Host 동일 출처 검증을 강제함.
+- [HIGH] src/common/lf_util.c:135-140
+  이유: SETUID/SPAWN_SETUID ability 잠금(procmgr_ability) 실패 시 stderr 로그만 찍고 0을 반환해 fail-open으로 계속 실행됨.
+  수정: ability 잠금 실패 시 즉시 return -1로 프로세스 기동을 중단함.
+- [HIGH] src/common/lf_ledger.c:225-228
+  이유: lf_hold_may_release()가 ack_gen!=0을 검사하지 않아 hold_gen==0, ack_gen==0 조합에서 1을 반환하며 lf_ack_accept() 규칙과 불일치함.
+  수정: return sup_hold && !recovering && ack_gen != 0 && ack_gen == hold_gen;로 수정함.
+- [README 불일치] README.md:86 ("Two shared-memory blocks with one writer each")
+  이유: /infusion_telem은 inf-ctl과 inf-safety 두 프로세스가 동시에 쓰며(src/safety/safety.c:174,464-467,853-854), 바로 다음 문장과 모순됨.
+  수정: 이벤트 링을 g_sup로 분리해 실제 단일 작성자를 달성하거나 문서를 이중 작성자 구조에 맞게 정정함.
+- [README 불일치] README.md:86 (supervisor 채널 펄스 검증), README.md:30,89 (독립 rate cap)
+  이유: LF_PULSE_TICK은 무검증(src/safety/safety.c:766)이고 rate cap은 inf-ctl 쓰기 가능 ctl.mode/running에 종속됨(src/safety/safety.c:365-367).
+  수정: LF_PULSE_TICK 검증과 g_sup 기반 상태 추적을 구현한 뒤 문서와 일치시킴.
+- [README 불일치] README.md:87 (pump combined 차단, journal O_NOFOLLOW 링크 차단)
+  이유: plant.c:149는 후행 combined devctl을 못 막고 gateway.c:552는 JOURNAL_DIR 심볼릭 링크를 추적함.
+  수정: 위 plant.c와 gateway.c 수정 적용 후 문구 유지.
+- [README 불일치] README.md:153 ("final code (v7)")
+  이유: v8에서 SHM 2분할·spawn helper·chaos 메시지·POST 강제·CRC 콜드스타트가 변경되었으나 실험 결과표는 구버전 v7 실행치임.
+  수정: v8 이미지에서 fault_suite.sh와 safety_death_proof.sh를 재실행해 결과표와 로그 참조를 갱신함.
+
+(3) v8 diff로 신규 도입된 버그
+- [CRITICAL] spawn helper 핸드오버 순서 레이스 (src/safety/safety.c:201-202,213,226-231)
+  이유: spawn_helper가 res_done=1(201) 후 req=0(202)을 쓰므로 그사이 prio 58 메인 루프의 collect_spawns()가 즉시 사망한 inf-ctl을 처리해 start_child()를 호출하면 req==1에 막혀 재시작이 영구 유실됨.
+  수정: 단일 원자 상태(IDLE/REQ/BUSY/DONE) 상태 머신 또는 뮤텍스로 전환하고 DONE->IDLE 전환 뒤 adopt_new_pid()/child_died()를 호출함.
+- [CRITICAL] trip()의 g_shm->ctl 비동기 쓰기 레이스 (src/safety/safety.c:457-470)
+  이유: waitpid를 helper로 옮겼는데도 trip()이 kill(SIGKILL) 직후 구 inf-ctl 종료를 기다리지 않고 g_shm->ctl을 수정·seal해 SMP에서 구 inf-ctl과 동시 쓰기/CRC 파손이 발생함.
+  수정: trip()에서 g_shm->ctl 직접 수정을 제거하고 g_sup->sup_hold/sup_alarm만 설정해 신 inf-ctl이 알람을 표시하게 함.
+- [HIGH] reap() vs spawn_helper waitpid 경쟁 및 단일 스레드 블로킹 (src/safety/safety.c:195-196,510)
+  이유: 메인 루프 reap()의 waitpid(-1,WNOHANG)가 old_pid를 먼저 회수해 helper의 waitpid(old,0)가 ECHILD로 빠져 kill(old,0) 200ms 폴링/PID 재사용 위험과 단일 helper의 타 자식 기동 지연을 유발함.
+  수정: waitpid 회수를 reap() 한 곳으로 일원화하고 old_pid 종료 확인 후(또는 상태 플래그 전환 후) helper에 spawn만 위임함.
+- [CRITICAL] LF_PULSE_TICK 펄스 송신자 무검증 (src/safety/safety.c:766-780)
+  이유: 송신자 검사 조건에서 LF_PULSE_TICK이 빠져 LF_KEEP_PULSE를 가진 inf-ctl이 틱 펄스를 폭주시켜 lf_ledger_step의 span<=0.02 폴백(rate=order)으로 rate cap·noflow를 무력화하고 prio 58 DoS 유발 가능.
+  수정: LF_PULSE_TICK에도 송신자 검사를 추가해 rx.p.scoid!=0이면 ConnectClientInfo로 pci.pid==getpid()인지 확인하고 위반 시 드롭·로그함.
+- [HIGH] 펄스 송신자 pid 미검사 (src/safety/safety.c:766-776,807-811)
+  이유: LF_PULSE_SPAWNED는 euid==0만 보고 pid==getpid()를 안 보며, HEARTBEAT/READY는 euid==LF_UID_CTL만 봐 종료 직전 구 inf-ctl의 지연 LF_PULSE_READY가 신 인스턴스의 g_ready_seen=1을 조기 설정 가능함.
+  수정: LF_PULSE_SPAWNED는 pci.pid==getpid(), HEARTBEAT/READY는 g_sup->procs[LF_P_CTL].alive && pci.pid==g_sup->procs[LF_P_CTL].pid를 검사함.
+- [CRITICAL] 2블록 adoption이 inf-ctl 쓰기 가능 g_shm->magic에 의존 (src/safety/safety.c:687-700,733)
+  이유: inf-ctl이 g_shm->magic을 훼손하면 재시작된 inf-safety가 adopting=0으로 분기해 양쪽 SHM을 unlink하고 약물 0(RESUME) 초기화·밸브 개방(pump_latch(0))·전체 프로세스 중복 실행 및 구 mmap 누수를 일으킴.
+  수정: g_sup->magic과 이전 supervisor PID 사망만으로 adoption을 확정하고, g_shm이 손상됐을 때만 hold 유지 상태로 g_shm을 재초기화·inf-ctl만 재시작함.
+- [HIGH] 2블록 분리 후에도 g_shm->boot_us 잔존 참조 (src/safety/safety.c:125,374,581,699)
+  이유: g_sup->boot_us를 복사해 두고도 logf_(), lf_ledger_step(), adopt()가 inf-ctl 쓰기 가능 g_shm->boot_us를 읽어 시리얼 printf DoS(prio 58)와 adopt() fault 시각 매칭 오염이 가능함.
+  수정: src/safety/safety.c:125,374,581과 src/gateway/gateway.c:142에서 모두 g_sup->boot_us를 사용함.
+- [HIGH] LF_CH_SUITE 중단 무력화 및 중복 스레드 레이스 (src/chaos/chaos.c:215,263-273 + src/safety/safety.c:868-872)
+  이유: suite()가 매 반복 끝 suite_report(1)로 g_sup->suite_running=1을 덮어써 runs=0 중단 명령을 무효화하며, runs=0 직후 재시작 시 이전 suite() 스레드 종료 전 두 번째 스레드가 동시 실행되고 시작 직후 이전 done/total이 노출됨.
+  수정: chaos 내부 뮤텍스/원자 stop 플래그로 실행 중 여부와 중단을 관리하고, LF_CH_SUITE 진행 보고는 suite_running을 덮어쓰지 않도록 분리함.
+- [HIGH] sup_send() 무재시도 및 오류 무시 (src/chaos/chaos.c:37-59,164,186,226)
+  이유: inf-safety 재시작 중 sup_send() 실패를 무시해 LF_CH_STORM_RESET, LF_CH_SUITE, LF_CH_EVENT가 유실되며 이로 인해 스위트 즉시 종료·영구 running 고착·허위 storm 발동이 발생함.
+  수정: sup_send()에 짧은 재시도 루프를 넣고 반환값을 검사해 suite_report(1) 실패 시 스레드 미기동 및 storm_reset/이벤트 전달을 보장함.

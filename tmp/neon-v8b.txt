@@ -1,0 +1,47 @@
+[1차 리뷰 항목(a~d) 요약]
+(a) hold generation/gen 0/g_storm_skip_ep: FIXED (src/common/lf_ledger.c:213,216-221,230; src/safety/safety.c:105,343,354,460,493,537,631)
+(b) S-3 공유 블록 분리: PARTIAL (g_sup 분리 완료, 단 running/bolus 입력이 여전히 ctl 쓰기 가능 블록에 잔존)
+(c) RT-1 루프 내 spawn/waitpid/usleep: FIXED (src/safety/safety.c:184-234 헬퍼 스레드 이관)
+(d) GET 변경/CORS/combined/CRC running/journal chown/pulse 검증: PARTIAL (GET·CORS·combined·CRC running은 FIXED, pulse tick·POST Origin·journal 하드링크 미흡)
+
+[라운드 1 지적 사항(15건) 판정]
+1. spawn helper req/res_done 순서 레이스: FIXED (src/safety/safety.c:65,193-204,214-218,227-230, 단일 atomic c->state 0->1->2->3->0 + CAS/acq-rel)
+2. trip()이 종료 중인 ctl 블록에 기록: FIXED (src/safety/safety.c:460-465, g_shm->ctl 미기록, ctl이 g_sup->sup_hold/sup_hold_gen으로 표시)
+3. 미검증 타이머 tick 펄스: PARTIAL (src/safety/safety.c:774-775, crc==0 && pci.pid!=getpid()로 검사하나 crc!=0 시 fail-open)
+4. 컨트롤러 쓰기 가능 magic 기반 adopt 판단: FIXED (src/safety/safety.c:678-684, root 전용 /infusion_sup만 기준으로 채택; 단 685-693 신규 버그 유입)
+5. 컨트롤러 블록에서 boot_us 참조: FIXED (src/safety/safety.c:126,375,573; src/gateway/gateway.c:142; src/common/lf_util.c:112 모두 g_sup->boot_us 사용, lf_util.c:87은 표시용 시각만 잔존)
+6. suite 중단이 진행 보고에 덮어쓰임: FIXED (src/chaos/chaos.c:35,62,191-192,268, 로컬 g_suite_stop 유지 및 running && !g_suite_stop 보고)
+7. injector 메시지 재시도 부재: FIXED (src/chaos/chaos.c:46-50, sup_send() 10회/100ms 백오프 재시도)
+8. combined-message 검사에 ctp->offset 누락: FIXED (src/plant/plant.c:149, _IO_COMBINE_FLAG와 ctp->offset != 0 모두 거부)
+9. journal 디렉터리 심볼릭 링크: FIXED (src/gateway/gateway.c:564-570, O_DIRECTORY|O_NOFOLLOW 및 openat(O_NOFOLLOW)+fchown 적용; 단 하드링크 취약)
+10. 잘못된 HTTP 응답 길이: FIXED (src/gateway/gateway.c:288-323,353,448,526,533,540, sizeof(...)-1 및 정확한 길이 사용)
+11. POST Origin 미검증: PARTIAL (src/gateway/gateway.c:515-528, Origin/Host 비교 추가됐으나 502-508에서 4095B 초과 헤더를 거부하지 않아 우회 가능)
+12. lf_drop_to fail-open: FIXED (src/common/lf_util.c:139, ability lock 실패 시 -1 반환)
+13. lf_hold_may_release의 gen 0 허용: FIXED (src/common/lf_ledger.c:213,230, ack_gen != 0 필수)
+14. 컨트롤러 run 플래그로 rate cap 유예 연장: PARTIAL (src/common/lf_ledger.c:162-163, 10초당 4회로 무한 연장은 막았으나 2.4s/10s 유예가 여전히 과투여 예산 초과 허용)
+15. 컨트롤러 이벤트 링 위조로 장애 에피소드 개시: FIXED (src/safety/safety.c:421-436,572-575,868-884, LF_UID_CHAOS 인증 LF_CH_EVENT 및 g_sup->last_fault* 사용)
+
+[잔존 CRITICAL / HIGH 및 신규 diff 버그]
+1. [CRITICAL][신규/README 불일치] src/safety/safety.c:774-775, README.md:86
+이유: LF_PULSE_TICK이 bad = (crc == 0 && pci.pid != getpid())로 fail-open이라, LF_KEEP_PULSE를 가진 inf-ctl이 저우선순위(1) LF_PULSE_TICK 전송 직후 고우선순위(50)로 연결을 닫으면 _PULSE_CODE_DISCONNECT가 먼저 scoid를 해제(safety.c:825)해 crc!=0으로 통과하며, 20ms 내 10회 tick 주입 시 lf_ledger.c:120(span<=0.02)에서 rate=order로 고정돼 독립 rate cap이 무력화됨(README의 "이외는 차단·기록"과 불일치).
+수정: LF_PULSE_TICK도 bad = (crc != 0 || pci.pid != getpid())로 fail-closed 처리하고, 타이머 펄스는 비공개 채널이나 기동 시 확인한 self scoid 일치로 검증할 것.
+
+2. [CRITICAL] src/safety/safety.c:366-368,388; src/common/lf_ledger.c:113,127-128,166; src/gateway/gateway.c:308-310
+이유: start/stop/bolus가 inf-safety를 거치지 않고 inf-ctl로 직행해 supervisor가 컨트롤러 쓰기 가능 g_shm->ctl.mode==LF_MODE_BOLUS와 running을 신뢰하므로, 손상된 inf-ctl이 LF_MODE_BOLUS를 유지해 Dexmedetomidine 상한을 13->72 mL/h로 올리고 과투여 0으로 무기한 주입하거나, running 조작으로 gap/free-flow 차단(safety.c:388)을 우회 가능.
+수정: start/stop/bolus를 inf-safety 경유 메시지로 전환해 g_sup에 인가된 운전 상태와 유한 bolus 용량·기한을 기록하고, ledger/rate cap은 g_sup 값만 사용할 것.
+
+3. [HIGH][신규/README 불일치] src/safety/safety.c:685-693, README.md:86
+이유: adopt 시 g_shm->magic != LF_MAGIC이면 살아있는 inf-ctl을 종료·hold하지 않은 채(adopt() 533행이 alive=1 채택) g_shm을 live memset(0)해 실행 중인 ctl 상태(running/mode/rate_set/crc)와 경합·초기화하며, g_shm 부재로 lf_shm_open(1) 재생성 시 기존 프로세스들은 이전 unlinked 매핑에 고립됨.
+수정: adopt 중 g_shm 누락/magic 손상 시 기존 inf-ctl을 SIGKILL 후 종료 대기한 뒤 블록을 재초기화(재생성 시 adopt 프로세스 전체 재시작)하고 fault hold를 개시할 것.
+
+4. [HIGH] src/common/lf_ledger.c:159-165
+이유: grace 갱신을 10초당 4회(총 2.4s)로 제한했으나 오버슈트가 없는 0->1 전이에도 유예를 부여해, 손상된 ctl이 running을 토글하면 600 mL/h에서 2.4s간 약 0.38 mL가 cap 없이 주입돼 모든 약물 과투여 예산(인슐린 0.05 mL의 7.6배)을 초과함.
+수정: 유예는 컨트롤러 플래그가 아니라 supervisor가 인가한 목표 유량이 감소할 때(정지·처방 하향·bolus 종료)만 제한적으로 부여할 것.
+
+5. [HIGH][README 불일치] src/gateway/gateway.c:564-570, README.md:87
+이유: O_NOFOLLOW는 심볼릭 링크만 차단하고 하드링크는 허용하므로, /data/infusion/var 소유자인 inf-gateway(uid 2020)가 침해 시 동일 파일시스템의 root 소유 파일을 journal.jsonl로 하드링크한 뒤 재기동하면 root의 fchown(jfd, 2020, 2020)으로 임의 파일 소유권을 탈취 가능.
+수정: fchown(jfd, ...) 전 fstat(jfd)로 S_ISREG && st_nlink == 1을 확인하고, 기존 파일은 uid가 이미 LF_UID_GATEWAY일 때만 허용(신규 파일은 O_CREAT|O_EXCL 생성 후 fchown)할 것.
+
+6. [HIGH][README 불일치] src/gateway/gateway.c:502-508,515-528, README.md:87
+이유: 수신 버퍼(4095B)가 \r\n\r\n 없이 가득 차도 요청을 거부하지 않고 실행하므로, 4095B 이후로 밀린 Origin 헤더는 o==NULL로 무시돼 POST Origin 검사를 우회하며 strcasestr도 헤더 끝을 넘어 본문까지 탐색함.
+수정: \r\n\r\n 미수신 시 431/400으로 즉시 거부하고, \r\n\r\n 위치에 NUL 종단 후 헤더 영역 내에서만 Origin/Host를 파싱할 것.

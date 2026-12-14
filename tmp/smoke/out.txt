@@ -1,0 +1,4 @@
+suite start 2026-12-14T19:12:50Z N=1
+mode 2 drug 0 done 19:13:44
+mode 2 drug 3 done 19:14:49
+suite end 2026-12-14T19:14:49Z
