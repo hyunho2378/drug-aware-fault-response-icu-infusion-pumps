@@ -142,38 +142,38 @@ How each number is measured, and on what setup: [docs/proof/README.md](docs/proo
 
 ## Results (N=20 per cell, 8 faults)
 
-Pass counts per supervisor mode, from one run of one script on the current code (960 scored episodes). "None" has no watchdog, "Stop" behaves like current pumps (latch and wait for a nurse for every drug), "Drug-aware" is this project. Full table with median gap, maximum over-delivery and fail reasons: [docs/proof/summary-n20-v5.md](docs/proof/summary-n20-v5.md).
+Pass counts per supervisor mode, from one run of one script on the current code (960 scored episodes). "None" has no watchdog, "Stop" behaves like current pumps (latch and wait for a nurse for every drug), "Drug-aware" is this project. Full table with median gap, maximum over-delivery and fail reasons: [docs/proof/summary-n20-v6.md](docs/proof/summary-n20-v6.md).
 
 | Drug | Fault | None | Stop | Drug-aware |
 |---|---|---|---|---|
-| Norepinephrine (Resume) | Kill controller | 19/19 | 0/20 | 20/20 |
+| Norepinephrine (Resume) | Kill controller | 20/20 | 0/20 | 20/20 |
 | Norepinephrine (Resume) | Freeze controller | 20/20 | 0/20 | 20/20 |
 | Norepinephrine (Resume) | CPU hog | 20/20 | 20/20 | 20/20 |
 | Norepinephrine (Resume) | Kill dashboard server | 20/20 | 20/20 | 20/20 |
 | Norepinephrine (Resume) | Kinked line | 0/20 | 0/20 | 0/20 |
 | Norepinephrine (Resume) | Key bounce (10 x order) | 0/20 | 0/20 | 20/20 |
-| Norepinephrine (Resume) | Kill supervisor | 16/20 | 0/20 | 20/20 |
-| Norepinephrine (Resume) | Rogue latch | 20/20 | 20/20 | 20/20 |
-| Insulin (Hold) | Kill controller | 0/19 | 20/20 | 20/20 |
+| Norepinephrine (Resume) | Kill supervisor | 13/20 | 0/20 | 20/20 |
+| Norepinephrine (Resume) | Rogue latch | 20/20 | 19/20 | 20/20 |
+| Insulin (Hold) | Kill controller | 0/20 | 20/20 | 20/20 |
 | Insulin (Hold) | Freeze controller | 0/20 | 20/20 | 20/20 |
 | Insulin (Hold) | CPU hog | 20/20 | 20/20 | 20/20 |
-| Insulin (Hold) | Kill dashboard server | 20/20 | 19/19 | 20/20 |
+| Insulin (Hold) | Kill dashboard server | 20/20 | 20/20 | 20/20 |
 | Insulin (Hold) | Kinked line | 20/20 | 20/20 | 20/20 |
-| Insulin (Hold) | Key bounce (10 x order) | 0/20 | 0/20 | 20/20 |
+| Insulin (Hold) | Key bounce (10 x order) | 0/20 | 20/20 | 20/20 |
 | Insulin (Hold) | Kill supervisor | 20/20 | 20/20 | 20/20 |
 | Insulin (Hold) | Rogue latch | 20/20 | 20/20 | 20/20 |
 
-Totals: None 215 of 318, Stop 199 of 319, Drug-aware 300 of 320.
+Totals: None 213 of 320, Stop 219 of 320, Drug-aware 300 of 320.
 
-- Stop mode fails norepinephrine on every controller and supervisor fault (kill controller, freeze controller, kill supervisor: 0 of 20 each). The line stays closed for a median 2.96 s against a 1.0 s budget, with a scripted nurse who answers in 3 s.
+- Stop mode fails norepinephrine on every controller and supervisor fault (kill controller, freeze controller, kill supervisor: 0 of 20 each, and key bounce 0 of 20). The line stays closed for a median 2.96 s against a 1.0 s budget, with a scripted nurse who answers in 3 s.
 - Drug-aware mode keeps norepinephrine flowing through a killed controller with a median gap of 0.000 s, and latches insulin within a median 0 ms (kill) and 30 ms (freeze). Insulin passed 160 of 160.
-- No supervision keeps norepinephrine flowing but fails insulin on kill and freeze controller (0 of 19 and 0 of 20, latch too slow), because nothing closes the valve.
-- Key bounce over-delivers 0.113 mL of norepinephrine and 0.068 mL of insulin in None and Stop modes. With the rate cap it is 0.0023 mL and 0.0014 mL.
+- No supervision keeps norepinephrine flowing but fails insulin on kill and freeze controller (0 of 20 each, latch too slow), because nothing closes the valve.
+- A key bounce is limited by the drug library to 10 mL/h for norepinephrine and 6 mL/h for insulin. Over-delivery is at most 0.0126 mL and 0.0074 mL with no supervision, and 0.0004 mL and 0.0002 mL with the rate cap. Without supervision the bounce is never cleared (0 of 20 for both drugs); with the cap, Drug-aware norepinephrine recovers with a median gap of 0.045 s.
 - Supervisor killed 20 times per drug: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20 in Drug-aware mode. `slm` restarted the supervisor and the pump closed the valve itself when a hold drug was running.
 - The rogue latch attempt from the fault injector passed 20 of 20 in every cell: the valve never changed.
 - All 20 Drug-aware misses are the norepinephrine kinked line. The kink stops delivery for 3 s and no software can clear it; the supervisor raises a no-flow alarm when the 1 s budget is used up.
-- The result does not hinge on the 1 s budget alone. Stop mode's gap equals the nurse's response time: [docs/proof/sensitivity.md](docs/proof/sensitivity.md) recomputes pass rates for budgets of 1, 5, 15, 30 and 60 s and for nurse response times of 3, 7.5, 17.5 and 444 s, and all four response times miss the 1 s budget 0 of 20.
-- Three episodes (one None, two Stop, all insulin) came from spontaneous watchdog trips under emulation and are listed separately in the summary. The earlier v4 run (drug-aware arm only) is kept in `docs/proof/summary-n20-v4.md`.
+- The result does not hinge on the 1 s budget alone. Stop mode's gap equals the nurse's response time: [docs/proof/sensitivity-v6.md](docs/proof/sensitivity-v6.md) recomputes pass rates for gap budgets of 1, 5, 15, 30 and 60 s against nurse response times of 3, 7.5, 17.5, 60 and 444 s (JMIR Human Factors 2019 for 7.5, 17.5 and 444 s). At the 1 s budget Stop passes 0 of 40 controller faults for every response time; Stop passes 39 to 40 of 40 only when the budget is at least as long as the nurse's response.
+Earlier runs are kept in `docs/proof/summary-n20-v5.md` and `summary-n20-v4.md`.
 
 ## Repository layout
 

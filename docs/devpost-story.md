@@ -48,11 +48,11 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 ## Accomplishments that we're proud of
 
 - 960 scored fault episodes: 3 supervisor modes x 2 drugs x 8 faults x 20 runs, all from one script on the current code.
-- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.000 s and 0.009 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget. Totals: None 215 of 318, Stop 199 of 319, Drug-aware 300 of 320; insulin passed 160 of 160 in Drug-aware mode.
+- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.000 s and 0.028 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget. Totals: None 213 of 320, Stop 219 of 320, Drug-aware 300 of 320; insulin passed 160 of 160 in Drug-aware mode.
 - Insulin stayed latched for 12 s with no acknowledge, a start without acknowledge was refused, and only the acknowledge opened the valve (docs/proof/hold-proof.log).
-- With the rate cap, a 10 x key bounce over-delivered 0.0023 mL of norepinephrine. Without it, in None and Stop modes, it was 0.113 mL.
+- A 10 x key bounce is cut to the drug library maximum, and with the rate cap it over-delivered 0.0004 mL of norepinephrine and recovered in a median 0.045 s. Without supervision it was 0.0126 mL and never cleared.
 - Supervisor killed 20 times per drug: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20.
-- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in all four cases, 0 of 20 (docs/proof/sensitivity.md).
+- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in every case, 0 of 40 (docs/proof/sensitivity-v6.md).
 - Independent reviews found and we fixed 39 issues over three rounds; 69 host unit tests cover the ledger, hold, repeated-fault and CRC rules.
 
 ## What we learned

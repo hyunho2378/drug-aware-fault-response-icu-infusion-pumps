@@ -22,7 +22,7 @@ Clocks are CLOCK_MONOTONIC read by our own processes. No kernel, message passing
 ## Files
 
 - `hold-proof.log`: insulin (HOLD) in drug-aware mode. The controller is killed and the valve stays latched for 12 s with no acknowledge. A START without an acknowledge is refused, and only the acknowledge opens the valve. Norepinephrine (RESUME) is shown for contrast, resuming without an acknowledge. The supervisor's own console log is appended.
-- `journal-n20.csv`, `summary-n20.md`, `suite-n20.log`: the full experiment, `tests/fault_suite.sh 20`. It covers 3 supervisor modes, 2 drugs and 6 faults, with 20 runs each.
+- `journal-n20-v6.csv`, `summary-n20-v6.md`, `suite-n20-v6.log`, `sensitivity-v6.md`: the full experiment, `tests/fault_suite.sh 20` and `tests/collect_v6.sh`. It covers 3 supervisor modes, 2 drugs and 8 faults, with 20 runs each (960 episodes). Older runs (v4, v5) stay as history.
 - `journal-n5.csv`, `summary-n5.md`: the earlier N=5 run on the v1 code, before the review fixes. It is kept for the record and superseded by n20.
 
 ## The nurse in the experiment
@@ -42,17 +42,16 @@ make test                          # host unit tests of the ledger and hold rule
 scripts/mkimage.sh                 # QNX image (needs the QNX SDP environment)
 tests/hold_proof.sh                # against the running target on :8080
 tests/fault_suite.sh 20            # about 2 hours under emulation
-python3 tests/summarize.py docs/proof/journal-n20.csv
+python3 tests/summarize.py docs/proof/journal-n20-v6.csv
 ```
 
-## Reading summary-n20.md
+## Reading summary-n20-v6.md
 
-- `journal-n20.csv` holds only the 720 episodes of the N=20 run. The 13 rows of an earlier smoke test on the same disk image were cut at the boot boundary, where t_ms restarts.
-- **Drug-aware mode** passed every fault for both drugs except two:
-  - Norepinephrine with a kinked line, 0 of 19 runs. The kink stops delivery for 3 s whatever the software does, against a 1 s budget. The supervisor raises a no-flow event after 1 s and the rate cap catches the release bolus, but it cannot clear the kink.
-  - Insulin with a kinked line, 18 of 20 runs. The two failures are explained under emulation timing below.
+- `journal-n20-v6.csv` holds the 960 episodes of the N=20 run. Rows of an earlier smoke test on the same disk image were cut off.
+- **Drug-aware mode** passed every fault for both drugs except one:
+  - Norepinephrine with a kinked line, 0 of 20 runs. The kink stops delivery for 3 s whatever the software does, against a 1 s budget. The supervisor raises a no-flow event after 1 s and the rate cap catches the release bolus, but it cannot clear the kink.
 - **Stop mode** (how current pumps behave) fails norepinephrine on every controller fault: the line stays held about 3 s until the scripted acknowledge. It passes insulin.
-- **No supervision** fails insulin on controller faults, because nothing latches the valve. It fails both drugs on key bounce, with 0.068 and 0.114 mL over.
+- **No supervision** fails insulin on controller faults, because nothing latches the valve. It fails both drugs on key bounce, which nothing clears (0.0126 and 0.0074 mL over, limited by the drug library maximum).
 - Some rows show 19 runs. In those runs a spontaneous trip had already opened an episode, and the injected fault was scored inside it. They appear at the end of the summary as episodes without an injected fault.
 
 ## Emulation timing
