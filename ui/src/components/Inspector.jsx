@@ -19,12 +19,12 @@ function Section({ title, meta, metaTone, children, open = true, id }) {
 }
 const Row = ({ k, v, tone }) => <><span className="prop-label">{k}</span><span className={`num ${tone || ''}`}>{v}</span></>;
 
-function Infusion({ s }) {
+function Infusion({ s, onBedside }) {
   const d = s.last;
   const ctl = d?.ctl, plant = d?.plant;
   const rate = ctl ? ctl.rate : 0;
   const [draft, setDraft] = useState(String(rate));
-  useEffect(() => { setDraft(String(Math.round(rate))); }, [rate]);
+  useEffect(() => { setDraft(String(Math.round(rate * 10) / 10)); }, [rate]);
   const commit = (v) => { const n = Math.max(0, Math.min(400, Number(v) || 0)); api(`/api/cmd?type=rate&value=${n}`); };
   const running = ctl?.running === 1;
   const alarm = ctl?.alarm ?? 0;
@@ -34,13 +34,13 @@ function Infusion({ s }) {
       <div className="prop-grid">
         <label htmlFor="rate">Rate</label>
         <div className="row">
-          <button className="btn icon sm" aria-label="Lower rate" onClick={() => commit(rate - 10)}><Minus /></button>
+          <button className="btn icon sm" aria-label="Lower rate" onClick={() => commit(Math.round((rate - 0.5) * 10) / 10)}><Minus /></button>
           <div className="num-wrap grow">
-            <input id="rate" className="input" type="number" min="0" max="400" value={draft}
+            <input id="rate" className="input" type="number" min="0" max="400" step="0.5" value={draft}
               onChange={(e) => setDraft(e.target.value)} onBlur={() => commit(draft)} onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); }} />
             <span className="unit">mL/h</span>
           </div>
-          <button className="btn icon sm" aria-label="Raise rate" onClick={() => commit(rate + 10)}><Plus /></button>
+          <button className="btn icon sm" aria-label="Raise rate" onClick={() => commit(Math.round((rate + 0.5) * 10) / 10)}><Plus /></button>
         </div>
         <Row k="Flow" v={`${fixed(delivery(s).flow, 1)} mL/h`} />
         <Row k="Pressure" v={`${fixed(row ? row[3] : 0, 0)} kPa`} tone={row && row[3] > limits.pressureAlarm ? 'tone-bad' : ''} />
@@ -58,7 +58,7 @@ function Infusion({ s }) {
       {alarm !== 0 && (
         <div className={`notice ${alarm === 3 ? 'error' : 'warning'}`} role="alert">
           <div className="grow"><strong>{ALARM[alarm]}</strong></div>
-          <button className="btn sm" onClick={() => api('/api/cmd?type=ack')}><Check />Acknowledge</button>
+          <button className="btn sm" onClick={onBedside}><Check />Resume at bedside</button>
         </div>
       )}
     </Section>
@@ -90,7 +90,7 @@ function Therapy({ s }) {
   );
 }
 
-export default function Inspector({ s, selected, diagnostics }) {
+export default function Inspector({ s, selected, diagnostics, onBedside }) {
   const meta = PROCS.find((p) => p.key === selected);
   const st = meta ? procState(s, meta) : null;
   const d = s.last;
@@ -113,7 +113,7 @@ export default function Inspector({ s, selected, diagnostics }) {
       <div className="panel-body">
         {findings > 0 && FindingsSection}
         {(!meta || meta.key === 'plant' || meta.key === 'safety') && <Therapy s={s} />}
-        {(!meta || meta.key === 'plant') && <Infusion s={s} />}
+        {(!meta || meta.key === 'plant') && <Infusion s={s} onBedside={onBedside} />}
 
         {meta && (
           <Section title="Process">

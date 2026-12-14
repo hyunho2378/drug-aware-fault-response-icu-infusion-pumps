@@ -53,7 +53,7 @@ export default function BudgetBar({ s, onBedside }) {
         <span className={`budget-word tone-${del.tone || 'mute'}`}>{del.text}</span>
         <span className={`budget-word tone-${verdict[1]}`}>{verdict[0]}</span>
         {alarm !== 0 && (
-          <button className="btn primary sm budget-ack" onClick={() => api('/api/cmd?type=ack')}><Check />Resume infusion</button>
+          <button className="btn primary sm budget-ack" onClick={onBedside}><Check />Resume at bedside</button>
         )}
       </div>
       <div className="budget-metrics">

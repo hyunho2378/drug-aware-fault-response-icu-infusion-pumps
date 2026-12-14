@@ -92,12 +92,15 @@ function Trend({ c }) {
   const W = 600, H = 100;
   const x = (t) => W - ((c.up - t) / TREND_MS) * W;
   const y = (v) => H - (Math.min(v, max) / max) * H;
+  // Fault and recovery moments of the live channel, drawn as thin vertical lines.
+  const marks = c.live ? S.events.filter((e) => (e.code === 7 || e.code === 6) && c.up - e.t <= TREND_MS && e.t <= c.up).map((e) => ({ id: e.id, t: e.t, kind: e.code === 7 ? 'fault' : 'rec' })) : (c.faultT != null && c.up - c.faultT <= TREND_MS ? [{ id: 'f', t: c.faultT, kind: 'fault' }] : []);
   const pts = h.map((p) => `${x(p.t).toFixed(1)},${y(p.f).toFixed(1)}`).join(' ');
   return (
     <div className="bed-trend">
       <div className="bed-trend-head"><span>Flow, last 60 s</span><span className="num">Order {fixed(c.rate, 1)} mL/h</span></div>
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label="Flow, last 60 seconds">
         <line className="order" x1="0" x2={W} y1={y(c.rate)} y2={y(c.rate)} vectorEffect="non-scaling-stroke" />
+        {marks.map((m) => <line key={m.id} className={`mark ${m.kind}`} x1={x(m.t)} x2={x(m.t)} y1="0" y2={H} vectorEffect="non-scaling-stroke" />)}
         {h.length > 1 && <polyline className="flow" points={pts} vectorEffect="non-scaling-stroke" />}
       </svg>
       <div className="bed-trend-axis num"><span>-60 s</span><span>-30 s</span><span>now</span></div>

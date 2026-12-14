@@ -22,6 +22,7 @@ export default function App() {
   const [activity, setActivity] = useState('monitor');
   const [focusEvent, setFocusEvent] = useState(null);
   const [bedChannel, setBedChannel] = useState('a');
+  const [armStop, setArmStop] = useState(false);
   const [selected, setSelected] = useState(null);
   const [ui, setUi] = useState(() => ({ sideCollapsed: typeof window !== 'undefined' && window.innerWidth < 1200 && window.innerWidth > 900, dockCollapsed: false }));
   const [zoom, setZoom] = useState(1);
@@ -97,7 +98,7 @@ export default function App() {
         </div>
         <div className="topbar-actions">
           {running
-            ? <button className="btn run-btn stop" onClick={() => api('/api/cmd?type=stop')}><Square />Stop pump</button>
+            ? <button className="btn run-btn stop" onClick={() => { if (armStop) { api('/api/cmd?type=stop'); setArmStop(false); } else { setArmStop(true); setTimeout(() => setArmStop(false), 3000); } }}><Square />{armStop ? 'Confirm stop' : 'Stop pump'}</button>
             : <button className="btn primary run-btn" onClick={() => api('/api/cmd?type=start')}><Play />Start pump</button>}
         </div>
       </header>
@@ -143,7 +144,7 @@ export default function App() {
           <Dock s={s} collapsed={ui.dockCollapsed} onToggle={() => setUi((u) => ({ ...u, dockCollapsed: !u.dockCollapsed }))} themeKey={theme} />
         </main>
 
-        <Inspector s={s} selected={selected} diagnostics={diagnostics} />
+        <Inspector s={s} selected={selected} diagnostics={diagnostics} onBedside={openBedside} />
       </div>
       <footer className="statusbar">
         <div className="statusbar-group">
