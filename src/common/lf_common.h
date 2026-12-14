@@ -17,7 +17,6 @@
 #define LF_PUMP_PATH     "/dev/infusion/pump" /* resource manager of the pump  */
 #define LF_SHM_NAME      "/infusion_telem"    /* shared telemetry block        */
 
-#define LF_BOLUS_RATE_ML_H 300.0f   /* rate of an operator bolus               */
 #define LF_FREEFLOW_ML_H   1.0f     /* any flow above this while stopped is free flow */
 
 /* ---- scheduling priorities (QNX priorities, 1..63 for user code) ----- */
@@ -73,19 +72,23 @@ typedef struct {
 
 /* Process identities. Only the supervisor (and the pump driver itself) keep root; the pump driver refuses
  * the latch command from any other user id. */
+#define LF_UID_PLANT    2000
 #define LF_UID_CTL      2010
 #define LF_UID_GATEWAY  2020
 #define LF_UID_CHAOS    2030
+/* Telemetry block: owner root (the supervisor), group LF_GID_TELEM, mode 0664. The controller and the fault
+ * injector carry this group and may write; the dashboard server does not and maps the block read only. */
+#define LF_GID_TELEM    2001
 
 /* devctl codes are built in the source files with __DIOT/__DIOF so that
  * this header stays free of QNX headers (host unit tests include it too). */
-#define LF_DCMD_READ_NR    1
-#define LF_DCMD_MOTOR_NR   2
+#define LF_DCMD_READ_NR    1     /* any user id                                           */
+#define LF_DCMD_MOTOR_NR   2     /* motor command: only inf-ctl                           */
 #define LF_DCMD_LATCH_NR   3    /* uint8: bit0 closes the valve, bit1 arms hold-on-death. Only inf-safety sends it. */
 #define LF_LATCH_CLOSE     0x01
 #define LF_LATCH_HOLD_ON_DEATH 0x02  /* the pump closes the valve the instant the supervisor's connection closes */
 #define LF_DCMD_OCCLUDE_NR 4    /* uint8: injected tube kink. Only inf-chaos sends it.   */
-#define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill, from the gateway.  */
+#define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill. Only inf-gateway sends it. */
 
 /* ---- messages to the controller ---------------------------------------- */
 enum { LF_CMD_SET_RATE = 1, LF_CMD_BOLUS, LF_CMD_ACK_ALARM, LF_CMD_SET_SCHED,
@@ -110,6 +113,19 @@ typedef struct {
     uint8_t mode, alarm, sched, pad;
     float   rate_set;
 } lf_reply_t;
+
+/* ---- messages from the dashboard server to the supervisor ------------------
+ * The dashboard server maps the telemetry block read only. Every change of drug, supervisor mode or order
+ * reaches the supervisor as a message; the supervisor checks the sender's user id and the drug library limits
+ * before it writes the block. */
+enum { LF_GW_SET_DRUG = 32, LF_GW_SET_MODE, LF_GW_SET_RATE, LF_GW_JOURNAL, LF_GW_RESET };
+typedef struct {
+    uint16_t type;
+    uint16_t pad;
+    uint32_t u;         /* drug index or supervisor mode                     */
+    float    f;         /* order rate, mL/h                                   */
+    uint64_t h;         /* journal position                                   */
+} lf_gw_msg_t;
 
 /* ---- messages to the fault injector ------------------------------------ */
 enum { LF_FAULT_KILL_CTL = 1, LF_FAULT_HANG_CTL, LF_FAULT_CPU_HOG, LF_FAULT_KILL_GATEWAY,

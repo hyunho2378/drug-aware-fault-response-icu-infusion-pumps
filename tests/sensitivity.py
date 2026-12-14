@@ -27,6 +27,20 @@ if g:
         m = [max(0.0, x - SCRIPTED) + t for x in g]
         m.sort()
         out.append('| %.1f s | %.2f | %d/%d |' % (t, m[len(m) // 2], sum(1 for x in m if x <= 1.0), len(m)))
+# Two dimensions: gap budget x nurse response, Stop mode, controller faults (kill_ctl and hang_ctl pooled).
+# Method: measured Stop gap minus the scripted 3 s response plus the substituted response, compared with the budget.
+# Sources: JMIR Human Factors 2019 (median restart time 7.5 s and 17.5 s for short half-life drugs, maximum 444 s).
+resp = [3.0, 7.5, 17.5, 60.0, 444.0]
+gs = sorted(float(r['gap_s']) for r in rows if r['drug'] == 'Norepinephrine' and r['mode'] == '1' and r['fault'] in ('kill_ctl', 'hang_ctl'))
+if gs:
+    out += ['', 'Stop mode, norepinephrine, kill_ctl and hang_ctl pooled (%d runs). Cell = runs inside the gap budget.' % len(gs), '',
+            '| Gap budget | ' + ' | '.join('nurse %s s' % ('%g' % t) for t in resp) + ' |', '|---|' + '---|' * len(resp)]
+    for b in budgets:
+        cells = []
+        for t in resp:
+            m = [max(0.0, x - SCRIPTED) + t for x in gs]
+            cells.append('%d/%d' % (sum(1 for x in m if x <= b), len(m)))
+        out.append('| %d s | ' % b + ' | '.join(cells) + ' |')
 text = '\n'.join(out)
 print(text)
 if len(sys.argv) > 2: open(sys.argv[2], 'w').write(text + '\n')

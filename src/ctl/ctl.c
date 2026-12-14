@@ -39,7 +39,6 @@
 #define LF_DCMD_MOTOR  __DIOT(_DCMD_MISC, LF_DCMD_MOTOR_NR, float)
 
 #define FLOW_MAX_ML_H     600.0f
-#define BOLUS_RATE_ML_H   LF_BOLUS_RATE_ML_H
 #define PRESSURE_ALARM    110.0f   /* kPa                                    */
 #define OCCL_CONFIRM_N    6        /* consecutive cycles above the limit      */
 
@@ -109,16 +108,29 @@ static int blocked(void)
     return g_st->alarm != LF_ALARM_NONE || g_st->mode == LF_MODE_ALARM || g_st->mode == LF_MODE_SAFE || held_unacked();
 }
 
+static float drug_max_rate(void)
+{
+    int d = g_shm->drug < LF_NDRUGS ? g_shm->drug : 0;
+    return lf_drugs[d].max_rate_ml_h;
+}
+
+static float drug_bolus_rate(void)
+{
+    int d = g_shm->drug < LF_NDRUGS ? g_shm->drug : 0;
+    return lf_drugs[d].bolus_ml_h;
+}
+
 static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
 {
     memset(r, 0, sizeof(*r));
     switch (c->type) {
     case LF_CMD_SET_RATE:
-        g_st->rate_set = lf_clampf(c->value, 0.0f, 400.0f);
+        g_st->rate_set = lf_clampf(c->value, 0.0f, drug_max_rate());
         lf_event(g_shm, LF_EV_RATE, LF_P_CTL, (int32_t)(g_st->rate_set * 10), 0);
         break;
     case LF_CMD_BOLUS:
         if (blocked()) { r->status = -EBUSY; break; }
+        if (drug_bolus_rate() <= 0.0f) { r->status = -ENOTSUP; break; }     /* this drug has no bolus in the library */
         g_st->bolus_left_ml = lf_clampf(c->value, 0.0f, 5.0f);
         g_st->mode = LF_MODE_BOLUS;
         break;
@@ -148,7 +160,7 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
         break;
     case LF_CMD_CORRUPT:
         /* fault injection only: the command register takes a wrong value (key bounce, 10 -> 100 mL/h) */
-        g_st->rate_set = lf_clampf(c->value, 0.0f, 400.0f);
+        g_st->rate_set = lf_clampf(c->value, 0.0f, drug_max_rate());
         break;
     case LF_CMD_SET_SCHED:
         apply_sched(c->value > 0.5f ? LF_SCHED_FAIR : LF_SCHED_RT);
@@ -197,8 +209,8 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
     if (g_st->mode == LF_MODE_RUN || g_st->mode == LF_MODE_BOLUS) {
         target = g_st->rate_set;
         if (g_st->mode == LF_MODE_BOLUS) {
-            target = BOLUS_RATE_ML_H;
-            g_st->bolus_left_ml -= BOLUS_RATE_ML_H * dt / 3600.0f;
+            target = drug_bolus_rate();
+            g_st->bolus_left_ml -= target * dt / 3600.0f;
             if (g_st->bolus_left_ml <= 0.0f) {
                 g_st->bolus_left_ml = 0.0f;
                 g_st->mode = g_st->running ? LF_MODE_RUN : LF_MODE_IDLE;
@@ -313,7 +325,7 @@ int main(void)
 
     name_attach_t *att = name_attach(NULL, LF_NAME_CTL, 0);
     if (!att) { perror("inf-ctl: name_attach"); return 1; }
-    if (lf_drop_to(LF_UID_CTL, LF_KEEP_PULSE) != 0) return 1;   /* from here on the controller cannot touch the valve latch */
+    if (lf_drop_to(LF_UID_CTL, LF_KEEP_PULSE | LF_KEEP_SHM) != 0) return 1;   /* from here on the controller cannot touch the valve latch */
 
     apply_sched(g_st->sched == LF_SCHED_FAIR ? LF_SCHED_FAIR : LF_SCHED_RT);
 

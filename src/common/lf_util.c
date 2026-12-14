@@ -22,10 +22,14 @@ uint64_t lf_now_us(void)
 
 lf_shm_t *lf_shm_open(int create)
 {
-    int fd = shm_open(LF_SHM_NAME, create ? (O_RDWR | O_CREAT) : O_RDWR, 0666);
+    int fd = shm_open(LF_SHM_NAME, create ? (O_RDWR | O_CREAT) : O_RDWR, 0664);
     if (fd < 0)
         return NULL;
-    if (create) (void)fchmod(fd, 0666);          /* the umask must not keep the non-root processes out */
+#ifdef __QNXNTO__
+    if (create) { (void)fchown(fd, 0, LF_GID_TELEM); (void)fchmod(fd, 0664); }   /* root writes, group telem writes, others read */
+#else
+    if (create) (void)fchmod(fd, 0664);
+#endif
     if (create && ftruncate(fd, sizeof(lf_shm_t)) != 0) {
         close(fd);
         return NULL;
@@ -41,6 +45,16 @@ lf_shm_t *lf_shm_open(int create)
         s->magic = LF_MAGIC;
     }
     return s;
+}
+
+const lf_shm_t *lf_shm_open_ro(void)
+{
+    int fd = shm_open(LF_SHM_NAME, O_RDONLY, 0);
+    if (fd < 0)
+        return NULL;
+    const lf_shm_t *s = mmap(NULL, sizeof(lf_shm_t), PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    return s == MAP_FAILED ? NULL : s;
 }
 
 void lf_event(lf_shm_t *s, uint16_t code, uint8_t src, int32_t a, int32_t b)
@@ -97,7 +111,9 @@ int lf_drop_to(int uid, int keep)
         PROCMGR_ADN_NONROOT | ((keep & LF_KEEP_PULSE) ? PROCMGR_AOP_ALLOW : PROCMGR_AOP_DENY) | PROCMGR_AID_CONNECTION,
         PROCMGR_AID_EOL);
     if (rc != EOK) { fprintf(stderr, "infusion: procmgr_ability: %s\n", strerror(rc)); return -1; }
-    if (setgroups(0, NULL) != 0 || setgid((gid_t)uid) != 0 || setuid((uid_t)uid) != 0) { perror("infusion: setuid"); return -1; }
+    gid_t tg = LF_GID_TELEM;
+    if ((keep & LF_KEEP_SHM) ? setgroups(1, &tg) != 0 : setgroups(0, NULL) != 0) { perror("infusion: setgroups"); return -1; }
+    if (setgid((gid_t)uid) != 0 || setuid((uid_t)uid) != 0) { perror("infusion: setuid"); return -1; }
     rc = procmgr_ability(0,
         PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_SETUID,
         PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN_SETUID,

@@ -17,14 +17,16 @@ typedef struct {
     float over_budget_ml;
     int   policy;
     float cap_x;             /* rate cap: measured flow above order x cap trips */
+    float max_rate_ml_h;     /* hard limit of the drug library: no order, controller command or key press goes above it */
+    float bolus_ml_h;        /* rate of an operator bolus; 0 = this drug has no bolus */
 } lf_drug_t;
 
 static const lf_drug_t lf_drugs[] = {
-    { "Norepinephrine",   5.0f, 150.0f,  1.0f, 0.10f, LF_POL_RESUME, 1.5f },
-    { "Epinephrine",      5.0f, 180.0f,  1.0f, 0.10f, LF_POL_RESUME, 1.5f },
-    { "Epoprostenol",     2.0f, 300.0f,  1.0f, 0.05f, LF_POL_RESUME, 1.5f },
-    { "Insulin",          3.0f, 300.0f, 30.0f, 0.05f, LF_POL_HOLD,   1.3f },
-    { "Dexmedetomidine", 10.0f, 120.0f, 30.0f, 0.20f, LF_POL_HOLD,   1.3f },
+    { "Norepinephrine",   5.0f, 150.0f,  1.0f, 0.10f, LF_POL_RESUME, 1.5f, 10.0f,  0.0f },
+    { "Epinephrine",      5.0f, 180.0f,  1.0f, 0.10f, LF_POL_RESUME, 1.5f, 10.0f,  0.0f },
+    { "Epoprostenol",     2.0f, 300.0f,  1.0f, 0.05f, LF_POL_RESUME, 1.5f,  4.0f,  0.0f },
+    { "Insulin",          3.0f, 300.0f, 30.0f, 0.05f, LF_POL_HOLD,   1.3f,  6.0f,  0.0f },
+    { "Dexmedetomidine", 10.0f, 360.0f, 30.0f, 0.20f, LF_POL_HOLD,   1.3f, 20.0f, 60.0f },
 };
 #define LF_NDRUGS ((int)(sizeof(lf_drugs) / sizeof(lf_drugs[0])))
 

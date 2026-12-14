@@ -260,7 +260,7 @@ int main(void)
     name_attach_t *att = name_attach(dpp, LF_NAME_CHAOS, 0);
     if (!att) { perror("inf-chaos: name_attach"); return 1; }
     /* not root from here on: it may still signal other processes (that is its job) but not latch the valve */
-    if (lf_drop_to(LF_UID_CHAOS, LF_KEEP_SIGNAL) != 0) return 1;
+    if (lf_drop_to(LF_UID_CHAOS, LF_KEEP_SIGNAL | LF_KEEP_SHM) != 0) return 1;
     printf("inf-chaos: ready\n");
     fflush(stdout);
 

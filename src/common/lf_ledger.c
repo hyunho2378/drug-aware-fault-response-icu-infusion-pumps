@@ -113,7 +113,8 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
         c->rate_slow += (rate - c->rate_slow) * k;
     }
 
-    float exp_rate = intended ? (in->bolus ? LF_BOLUS_RATE_ML_H : order) : 0.0f;
+    float bolus_rate = d->bolus_ml_h > 0.0f ? d->bolus_ml_h : order;
+    float exp_rate = intended ? (in->bolus ? bolus_rate : order) : 0.0f;
     double exp = exp_rate * dt / 3600.0;
     L->expected_ml += exp;
     L->delivered_ml += dv;
@@ -142,13 +143,14 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
         c->wdv = 0; c->wexp = 0; c->wn = 0;
     }
 
-    /* independent rate cap: the order, not the controller command, is the reference */
+    /* independent rate cap: the order, not the controller command, is the reference. It runs in Stop mode as well:
+     * pumps with a drug library already limit the rate, so the comparison does not leave it out of the baseline. */
     if (intended != c->last_intended || in->bolus != c->last_bolus || order != c->last_order) {
         c->grace_until_us = now + LF_LG_GRACE_US;     /* motor lag after a legitimate change */
         c->last_intended = intended; c->last_bolus = in->bolus; c->last_order = order;
     }
-    float limit = intended ? (in->bolus ? LF_BOLUS_RATE_ML_H * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
-    if (in->sup_mode == LF_SUP_DRUG && !in->latch && now >= c->grace_until_us && rate > limit) {
+    float limit = intended ? (in->bolus ? bolus_rate * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
+    if (in->sup_mode != LF_SUP_NONE && !in->latch && now >= c->grace_until_us && rate > limit) {
         if (!c->over_since_us) c->over_since_us = now;
         c->under_n = 0;
         if (now - c->over_since_us > LF_LG_CAP_HOLD_US) {

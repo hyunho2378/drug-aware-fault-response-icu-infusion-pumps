@@ -10,7 +10,7 @@ static int fails, passes;
                               else { printf("ok:   "); printf(__VA_ARGS__); printf("\n"); passes++; } } while (0)
 
 #define TICK_US 5000u
-enum { NOREPI = 0, EPOPROSTENOL = 2, INSULIN = 3 };
+enum { NOREPI = 0, EPOPROSTENOL = 2, INSULIN = 3, DEXMED = 4 };
 
 typedef struct {
     lf_ledger_ctx_t c;
@@ -188,9 +188,9 @@ static void test_cap(void)
     CHECK(s.ended == 1 && s.res.over_ml < lf_drugs[NOREPI].over_budget_ml, "cap: over-delivery %.4f mL within 0.10 mL", s.res.over_ml);
 
     /* bolus is allowed up to 1.2 x the bolus rate, a runaway above that trips */
-    sim_t b; sim_init(&b, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_t b; sim_init(&b, DEXMED, LF_SUP_DRUG, 0.0);
     sim_run(&b, 1000);
-    b.in.bolus = 1; b.flow = LF_BOLUS_RATE_ML_H; sim_run(&b, 2000);
+    b.in.bolus = 1; b.flow = lf_drugs[DEXMED].bolus_ml_h; sim_run(&b, 2000);
     CHECK(!(b.flags_or & LF_LG_OVERRATE), "cap: an operator bolus does not trip");
     b.flow = 500.0; sim_run(&b, 300);
     CHECK(b.flags_or & LF_LG_OVERRATE, "cap: runaway during a bolus trips");
@@ -234,9 +234,9 @@ static void test_over_floor(void)
     CHECK(a.L.ep_over_ml > 0.0008f, "over: spontaneous over-rate trip keeps the excess before it (%.4f mL)", a.L.ep_over_ml);
 
     /* operator bolus on a stopped pump is intended delivery */
-    sim_t b; sim_init(&b, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_t b; sim_init(&b, DEXMED, LF_SUP_DRUG, 0.0);
     b.in.running = 0; b.flow = 0; sim_run(&b, 1000);
-    b.in.bolus = 1; b.flow = LF_BOLUS_RATE_ML_H; sim_run(&b, 3000);
+    b.in.bolus = 1; b.flow = lf_drugs[DEXMED].bolus_ml_h; sim_run(&b, 3000);
     CHECK(!(b.flags_or & LF_LG_OVERRATE), "cap: bolus on a stopped pump does not trip");
 }
 

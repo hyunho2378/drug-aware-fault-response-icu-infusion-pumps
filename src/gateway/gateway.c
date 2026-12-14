@@ -39,7 +39,7 @@
 #define PORT 8080
 #define MAX_CLIENTS 24
 
-static lf_shm_t *g_shm;
+static const lf_shm_t *g_shm;      /* read only: every change goes to the supervisor as a message */
 static const char *g_root = "/opt/infusion/ui";
 static volatile int g_clients;
 static pthread_mutex_t g_pump_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -93,6 +93,28 @@ static int plant_refill(void)
     pthread_mutex_lock(&g_pump_mtx);
     if (g_pump_fd >= 0) rc = devctl(g_pump_fd, LF_DCMD_REFILL, &v, sizeof(v), NULL);
     pthread_mutex_unlock(&g_pump_mtx);
+    return rc;
+}
+
+/* one coid to the supervisor, kept open; a restarted supervisor gets a new one */
+static int gw_send(uint16_t type, uint32_t u, float f, uint64_t h)
+{
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    static int coid = -1;
+    lf_gw_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.type = type; msg.u = u; msg.f = f; msg.h = h;
+    int rc = -ENOENT;
+    pthread_mutex_lock(&m);
+    for (int tries = 0; tries < 2; tries++) {
+        if (coid < 0) coid = name_open(LF_NAME_SAFETY, 0);
+        if (coid < 0) break;
+        if (MsgSend(coid, &msg, sizeof(msg), NULL, 0) >= 0) { rc = 0; break; }
+        rc = -errno;
+        name_close(coid);
+        coid = -1;
+    }
+    pthread_mutex_unlock(&m);
     return rc;
 }
 
@@ -266,23 +288,21 @@ static void api_cmd(int fd, const char *q)
     if (!strcmp(t, "drug")) {
         int i = atoi(v);
         if (i < 0 || i >= LF_NDRUGS) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"drug\"}", 21); return; }
-        g_shm->drug = (uint8_t)i;
-        g_shm->order_rate = lf_drugs[i].rate_ml_h;
-        lf_event(g_shm, LF_EV_DRUG, LF_P_GATEWAY, i, (int32_t)(lf_drugs[i].rate_ml_h * 10));
+        if (gw_send(LF_GW_SET_DRUG, (uint32_t)i, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }
         c.type = LF_CMD_SET_RATE;
         c.value = lf_drugs[i].rate_ml_h;
     } else if (!strcmp(t, "supmode")) {
         int m = atoi(v);
         if (m < LF_SUP_NONE || m > LF_SUP_DRUG) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"mode\"}", 21); return; }
-        g_shm->sup_mode = (uint8_t)m;
-        lf_event(g_shm, LF_EV_SUPMODE, LF_P_GATEWAY, m, 0);
+        if (gw_send(LF_GW_SET_MODE, (uint32_t)m, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }
         char out[48];
         int n = snprintf(out, sizeof(out), "{\"ok\":1,\"sup_mode\":%d}", m);
         reply(fd, 200, "application/json", out, (size_t)n);
         return;
     } else if (!strcmp(t, "rate")) {
         c.type = LF_CMD_SET_RATE;
-        g_shm->order_rate = lf_clampf(c.value, 0.0f, 400.0f);      /* the operator's entry is the order */
+        if (gw_send(LF_GW_SET_RATE, 0, c.value, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }   /* the operator's entry is the order, checked against the drug library */
+        c.value = lf_clampf(c.value, 0.0f, lf_drugs[g_shm->drug < LF_NDRUGS ? g_shm->drug : 0].max_rate_ml_h);
     }
     else if (!strcmp(t, "bolus")) c.type = LF_CMD_BOLUS;
     else if (!strcmp(t, "start")) c.type = LF_CMD_START;
@@ -290,8 +310,7 @@ static void api_cmd(int fd, const char *q)
     else if (!strcmp(t, "ack")) c.type = LF_CMD_ACK_ALARM;
     else if (!strcmp(t, "sched")) c.type = LF_CMD_SET_SCHED;
     else if (!strcmp(t, "resetstats")) {
-        g_shm->deadline_misses = 0;
-        g_shm->jitter_misses = 0;
+        gw_send(LF_GW_RESET, 0, 0, 0);
         reply(fd, 200, "application/json", "{\"ok\":1}", 8);
         return;
     } else if (!strcmp(t, "refill")) {
@@ -378,7 +397,7 @@ static void *journal_thread(void *arg)
                             r->trip_ms == 0xffffffffu ? -1 : (int)r->trip_ms, r->resume_ms == 0xffffffffu ? -1 : (int)r->resume_ms, r->pass, reason_name(r->reason));
                 }
                 int bad = ferror(fp);
-                if (fclose(fp) == 0 && !bad) g_shm->journal_head = h;    /* retried next round on a write error */
+                if (fclose(fp) == 0 && !bad) gw_send(LF_GW_JOURNAL, 0, 0, h);    /* retried next round on a write error */
             }
             pthread_mutex_unlock(&g_jmtx);
         }
@@ -513,7 +532,7 @@ int main(int argc, char **argv)
     lf_set_sched(LF_PRIO_GATEWAY, SCHED_RR);
 
     for (int i = 0; i < 100 && !g_shm; i++) {
-        g_shm = lf_shm_open(0);
+        g_shm = lf_shm_open_ro();
         if (!g_shm) usleep(50000);
     }
     if (!g_shm) { fprintf(stderr, "inf-gateway: no telemetry block\n"); return 1; }

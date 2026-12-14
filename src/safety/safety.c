@@ -247,6 +247,8 @@ static void publish_result(const lf_result_t *res)
           res->trip_ms == 0xffffffffu ? -1 : (int)res->trip_ms, res->pass ? "PASS" : "FAIL");
 }
 
+static uint64_t g_last_cap_us;           /* last rate-cap trip, to tell a one-off from a repeat */
+
 static void ledger_tick(uint64_t now)
 {
     lf_plant_state_t st;
@@ -299,8 +301,10 @@ static void ledger_tick(uint64_t now)
         logf_("OVERRATE: %.1f mL/h against order %.1f, valve %s", g_lg.rate_at_cap, in.order, ok ? "closed" : "NOT CONFIRMED");
         lf_ledger_mark_trip(&g_lg, &g_shm->ledger, now, g_shm->drug, g_shm->sup_mode);
         /* a stopped pump that flows is a hardware fault: hold it for every drug */
-        if (d->policy == LF_POL_RESUME && g_shm->ctl.running && !g_hold) g_cap_release_at_us = now + 200000;
-        else hold_start(LF_ALARM_OVERRATE);
+        int repeat = g_last_cap_us && now - g_last_cap_us < 10000000u;
+        g_last_cap_us = now;
+        if (d->policy == LF_POL_RESUME && g_shm->ctl.running && !g_hold && !repeat) g_cap_release_at_us = now + 200000;
+        else hold_start(LF_ALARM_OVERRATE);       /* a second cap trip within 10 s is not a one-off: the nurse decides */
     }
     if (f & LF_LG_EPEND) {
         publish_result(&res);
@@ -533,6 +537,7 @@ static void tick(void)
     if (g_shm->storm_reset_seq != g_storm_reset_seen) {
         /* test harness: each suite run is an independent fault, so restart and episode counts start over */
         g_storm_reset_seen = g_shm->storm_reset_seq;
+        g_last_cap_us = 0;               /* a new independent run */
         int was = g_storm.active;
         lf_storm_clear(&g_storm);
         g_storm.active = was && g_hold;          /* an open repeated-fault hold still needs its acknowledge */
@@ -679,6 +684,46 @@ int main(int argc, char **argv)
             continue;
         }
         if (rx.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
+        if (rx.type >= LF_GW_SET_DRUG && rx.type <= LF_GW_RESET) {
+            /* the dashboard server maps the block read only: it asks, the supervisor checks the sender and the
+             * drug library, then writes */
+            struct _client_info ci;
+            int ok = info.msglen >= (int)sizeof(lf_gw_msg_t) && ConnectClientInfo(info.scoid, &ci, 0) == 0 &&
+                     (ci.cred.euid == 0 || ci.cred.euid == LF_UID_GATEWAY);
+            if (!ok) {
+                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, 3);
+                MsgError(rcvid, EPERM);
+                continue;
+            }
+            const lf_gw_msg_t *m = (const lf_gw_msg_t *)rx.raw;
+            int err = 0;
+            switch (m->type) {
+            case LF_GW_SET_DRUG:
+                if (m->u >= (uint32_t)LF_NDRUGS) { err = EINVAL; break; }
+                g_shm->drug = (uint8_t)m->u;
+                g_shm->order_rate = lf_drugs[m->u].rate_ml_h;
+                lf_event(g_shm, LF_EV_DRUG, LF_P_GATEWAY, (int32_t)m->u, (int32_t)(lf_drugs[m->u].rate_ml_h * 10));
+                break;
+            case LF_GW_SET_MODE:
+                if (m->u > LF_SUP_DRUG) { err = EINVAL; break; }
+                g_shm->sup_mode = (uint8_t)m->u;
+                lf_event(g_shm, LF_EV_SUPMODE, LF_P_GATEWAY, (int32_t)m->u, 0);
+                break;
+            case LF_GW_SET_RATE:
+                if (!(m->f == m->f)) { err = EINVAL; break; }
+                g_shm->order_rate = lf_clampf(m->f, 0.0f, lf_drugs[g_shm->drug < LF_NDRUGS ? g_shm->drug : 0].max_rate_ml_h);
+                break;
+            case LF_GW_JOURNAL:
+                if (m->h <= g_shm->result_head) g_shm->journal_head = m->h;
+                break;
+            case LF_GW_RESET:
+                g_shm->deadline_misses = 0;
+                g_shm->jitter_misses = 0;
+                break;
+            }
+            if (err) MsgError(rcvid, err); else MsgReply(rcvid, EOK, NULL, 0);
+            continue;
+        }
         if (rx.type == LF_CMD_ACK_ALARM && info.msglen >= (int)sizeof(lf_ack_t)) {
             /* only the controller (or root) may acknowledge; the kernel tells us who sent the message */
             struct _client_info ci;

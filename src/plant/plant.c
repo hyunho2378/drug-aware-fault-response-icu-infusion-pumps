@@ -123,6 +123,24 @@ static void step(float dt)
     pthread_mutex_unlock(&g_mtx);
 }
 
+/* who is sending: the kernel's answer, not anything in the message */
+static int caller_uid(resmgr_context_t *ctp)
+{
+    struct _client_info *ci = NULL;
+    int uid = -1;
+    if (iofunc_client_info_ext(ctp, 0, &ci, 0) == EOK && ci) uid = (int)ci->cred.euid;
+    if (ci) iofunc_client_info_ext_free(&ci);
+    return uid;
+}
+
+static int deny(void)
+{
+    pthread_mutex_lock(&g_mtx);
+    g_st.denied++;
+    pthread_mutex_unlock(&g_mtx);
+    return EPERM;
+}
+
 static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
 {
     iofunc_ocb_t *ocb = vocb;
@@ -140,6 +158,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         nbytes = sizeof(g_st);
         break;
     case LF_DCMD_MOTOR: {
+        { int u = caller_uid(ctp); if (u != LF_UID_CTL && u != 0) return deny(); }   /* only the controller drives the motor */
         float m = lf_clampf(*(float *)data, 0.0f, 1.0f);
         pthread_mutex_lock(&g_mtx);
         g_st.motor = g_st.latch ? 0.0f : m;
@@ -148,16 +167,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
     }
     /* one field per command: the fault injector can kink the tube but has no way to touch the latch */
     case LF_DCMD_LATCH: {
-        struct _client_info *ci = NULL;
-        int cr = iofunc_client_info_ext(ctp, 0, &ci, 0);
-        int root = cr == EOK && ci && ci->cred.euid == 0;
-        if (ci) iofunc_client_info_ext_free(&ci);
-        if (!root) {
-            pthread_mutex_lock(&g_mtx);
-            g_st.denied++;
-            pthread_mutex_unlock(&g_mtx);
-            return EPERM;                       /* only the supervisor may open or close the valve */
-        }
+        if (caller_uid(ctp) != 0) return deny();      /* only the supervisor may open or close the valve */
         uint8_t raw = *(uint8_t *)data;
         uint8_t v = raw & LF_LATCH_CLOSE;
         pthread_mutex_lock(&g_mtx);
@@ -172,6 +182,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         break;
     }
     case LF_DCMD_OCCLUDE: {
+        { int u = caller_uid(ctp); if (u != LF_UID_CHAOS && u != 0) return deny(); }   /* only the fault injector kinks the tube */
         uint8_t v = *(uint8_t *)data;
         pthread_mutex_lock(&g_mtx);
         g_st.occluded = v ? 1 : 0;
@@ -179,6 +190,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         break;
     }
     case LF_DCMD_REFILL:
+        { int u = caller_uid(ctp); if (u != LF_UID_GATEWAY && u != 0) return deny(); }   /* operator refill, via the dashboard server */
         pthread_mutex_lock(&g_mtx);
         g_st.reservoir_ml = RESERVOIR_ML;
         g_st.delivered_ml = 0.0;
@@ -270,6 +282,7 @@ int main(void)
 
     dispatch_context_t *ctp = dispatch_context_alloc(dpp);
     if (!ctp) { perror("inf-plant: dispatch_context_alloc"); return 1; }
+    if (lf_drop_to(LF_UID_PLANT, 0) != 0) return 1;     /* the pump model runs without root once its device exists */
     for (;;) {
         if ((ctp = dispatch_block(ctp)) == NULL) { perror("inf-plant: dispatch_block"); return 1; }
         dispatch_handler(ctp);

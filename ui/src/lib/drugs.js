@@ -2,11 +2,11 @@
 export const RESUME = 0;
 export const HOLD = 1;
 export const DRUGS = [
-  { i: 0, name: 'Norepinephrine', rate: 5, halfLife: 150, gap: 1.0, over: 0.10, policy: RESUME, cap: 1.5 },
-  { i: 1, name: 'Epinephrine', rate: 5, halfLife: 180, gap: 1.0, over: 0.10, policy: RESUME, cap: 1.5 },
-  { i: 2, name: 'Epoprostenol', rate: 2, halfLife: 300, gap: 1.0, over: 0.05, policy: RESUME, cap: 1.5 },
-  { i: 3, name: 'Insulin', rate: 3, halfLife: 300, gap: 30.0, over: 0.05, policy: HOLD, cap: 1.3 },
-  { i: 4, name: 'Dexmedetomidine', rate: 10, halfLife: 120, gap: 30.0, over: 0.20, policy: HOLD, cap: 1.3 },
+  { i: 0, name: 'Norepinephrine', rate: 5, halfLife: 150, gap: 1.0, over: 0.10, policy: RESUME, cap: 1.5, maxRate: 10, bolus: 0 },
+  { i: 1, name: 'Epinephrine', rate: 5, halfLife: 180, gap: 1.0, over: 0.10, policy: RESUME, cap: 1.5, maxRate: 10, bolus: 0 },
+  { i: 2, name: 'Epoprostenol', rate: 2, halfLife: 300, gap: 1.0, over: 0.05, policy: RESUME, cap: 1.5, maxRate: 4, bolus: 0 },
+  { i: 3, name: 'Insulin', rate: 3, halfLife: 300, gap: 30.0, over: 0.05, policy: HOLD, cap: 1.3, maxRate: 6, bolus: 0 },
+  { i: 4, name: 'Dexmedetomidine', rate: 10, halfLife: 360, gap: 30.0, over: 0.20, policy: HOLD, cap: 1.3, maxRate: 20, bolus: 60 },
 ];
 export const POLICY = ['Resume', 'Hold'];
 export const SUP_MODES = ['None', 'Stop', 'Drug-aware'];
