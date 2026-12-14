@@ -94,6 +94,7 @@ static void slog_init(void)
     if (slog2_register(&cfg, &g_slog, 0) != 0) g_slog = NULL;
 }
 /* the hold decision lives here; sup_hold, sup_hold_gen and ack_gen in shared memory are copies for display */
+static uint32_t g_denied_seen;
 static int g_hold;
 static uint32_t g_hold_gen, g_ack_gen;
 
@@ -176,6 +177,7 @@ static int pump_latch(int latch)
     for (int attempt = 0; attempt < 2; attempt++) {
         if (pump_open() < 0) return -1;
         uint8_t v = (uint8_t)(latch ? LF_LATCH_CLOSE : 0);
+        if (g_shm->sup_mode == LF_SUP_NONE) v |= LF_LATCH_NO_DEADMAN;
         if (hold_on_death()) v |= LF_LATCH_HOLD_ON_DEATH;      /* the pump shuts the valve if this process dies */
         if (devctl(g_pump_fd, LF_DCMD_LATCH, &v, sizeof(v), NULL) == EOK)
             return 0;
@@ -261,11 +263,16 @@ static void ledger_tick(uint64_t now)
         /* this supervisor was silent (frozen or starved) long enough for the pump to shut the valve itself.
          * Treat it like a controller trip: HOLD drugs stay shut for a nurse, RESUME drugs reopen now. */
         g_deadman_seen = st.deadman_count;
-        lf_ledger_note_wd(&g_lg);
         lf_event(g_shm, LF_EV_DEADMAN, LF_P_PLANT, (int32_t)st.deadman_gap_us, (int32_t)st.deadman_count);
         lf_ledger_mark_trip(&g_lg, &g_shm->ledger, st.deadman_us, g_shm->drug, g_shm->sup_mode);
+        lf_ledger_note_wd(&g_lg);
         if (!resume_allowed()) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }   /* always a new generation */
         logf_("dead-man fired after %u us of supervisor silence", st.deadman_gap_us);
+    }
+    if (st.denied != g_denied_seen) {
+        /* the pump driver itself refused a command from a process that may not give it: the evidence for rogue_latch */
+        g_denied_seen = st.denied;
+        lf_ledger_note_block(&g_lg);
     }
     if (st.suplost_count != g_suplost_seen) {
         g_suplost_seen = st.suplost_count;           /* our own connection to the pump was reset */
@@ -305,7 +312,7 @@ static void ledger_tick(uint64_t now)
         /* a stopped pump that flows is a hardware fault: hold it for every drug */
         int repeat = g_last_cap_us && now - g_last_cap_us < 10000000u;
         g_last_cap_us = now;
-        if (d->policy == LF_POL_RESUME && g_shm->ctl.running && !g_hold && !repeat) g_cap_release_at_us = now + 200000;
+        if (resume_allowed() && g_shm->ctl.running && !g_hold && !repeat) g_cap_release_at_us = now + 200000;
         else hold_start(LF_ALARM_OVERRATE);       /* a second cap trip within 10 s is not a one-off: the nurse decides */
     }
     if (f & LF_LG_EPEND) {
@@ -346,8 +353,6 @@ static void scan_events(uint64_t now)
         }
         if (e->code == LF_EV_FAULT && e->a != LF_FAULT_CLEAR && e->a != LF_FAULT_SUITE)
             lf_ledger_ep_start(&g_lg, &g_shm->ledger, e->a, now, g_shm->drug, g_shm->sup_mode);
-        else if (e->code == LF_EV_POLICY_BLOCK && e->src == LF_P_CHAOS && e->b == 1)
-            lf_ledger_note_block(&g_lg);
     }
 }
 
@@ -362,7 +367,6 @@ static void trip(const char *why, int ctl_dead)
     g_trip_start_us = g_last_hb_us ? g_last_hb_us : t;
     g_state = 1;
     g_hb_clean = 0;
-    lf_ledger_note_wd(&g_lg);
     lf_event(g_shm, LF_EV_TRIP, LF_P_SAFETY, (int32_t)to_safe, ctl_dead);
     logf_("TRIP (%s): valve %s %u us after last good heartbeat", why, latched ? "closed" : "NOT CONFIRMED", to_safe);
 
@@ -386,6 +390,7 @@ static void trip(const char *why, int ctl_dead)
     }
     (void)latched;                                  /* an unconfirmed latch is re-applied every tick */
     lf_ledger_mark_trip(&g_lg, &g_shm->ledger, t, g_shm->drug, g_shm->sup_mode);
+    lf_ledger_note_wd(&g_lg);                       /* after the episode exists: opening one clears the flag */
     g_ready_seen = 0;
     start_child(c);
 }
@@ -471,6 +476,7 @@ static void adopt(void)
     for (int i = 0; i < 40 && !(pump_ok = pump_read(&st) == 0); i++) usleep(5000);
     g_deadman_seen = st.deadman_count;
     g_suplost_seen = st.suplost_count;
+    g_denied_seen = st.denied;
     if (g_shm->storm) g_storm.active = 1;
     g_storm_reset_seen = g_shm->storm_reset_seq;
     now = lf_now_us();

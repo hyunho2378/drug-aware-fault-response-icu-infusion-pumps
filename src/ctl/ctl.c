@@ -145,10 +145,10 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
     case LF_CMD_ACK_ALARM:
         /* acknowledges only the hold this controller already showed; a hold that starts after this point
          * has a new generation and needs its own acknowledge */
-        if (g_shown_gen && held_unacked()) {
+        if (held_unacked()) {
             /* the supervisor decides; the display flag follows only after it accepted this very hold */
             lf_ack_t a = { LF_CMD_ACK_ALARM, 0, g_shown_gen };
-            if (g_safety_coid < 0 || MsgSend(g_safety_coid, &a, sizeof(a), NULL, 0) != 0) {
+            if (!g_shown_gen || g_safety_coid < 0 || MsgSend(g_safety_coid, &a, sizeof(a), NULL, 0) != 0) {
                 r->status = -EBUSY;                 /* not accepted (controller still recovering, or an older hold) */
                 break;
             }
@@ -215,6 +215,7 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
             float br = drug_bolus_rate();
             if (br <= 0.0f) {                    /* the drug changed to one without a bolus: end it, never hold 0 mL/h */
                 g_st->bolus_left_ml = 0.0f;
+                if (!g_st->running) target = 0.0f;
                 g_st->mode = g_st->running ? LF_MODE_RUN : LF_MODE_IDLE;
             } else {
                 target = br;                     /* the library's bolus rate is its own limit */
@@ -232,7 +233,7 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
              * wind up (it would open the valve at full speed the moment it is released) */
             g_pid.integ = 0.0f;
             g_pid.prev_err = 0.0f;
-            motor = lf_clampf(ff, 0.0f, 1.0f);
+            motor = 0.0f;                        /* the valve is shut: the sample and the occlusion check see a stopped motor */
         } else {
             motor = lf_clampf(ff + lf_pid_step(&g_pid, target, ps.flow_ml_h, dt) / FLOW_MAX_ML_H, 0.0f, 1.0f);
         }

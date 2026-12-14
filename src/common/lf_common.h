@@ -86,6 +86,7 @@ typedef struct {
 #define LF_DCMD_MOTOR_NR   2     /* motor command: only inf-ctl                           */
 #define LF_DCMD_LATCH_NR   3    /* uint8: bit0 closes the valve, bit1 arms hold-on-death. Only inf-safety sends it. */
 #define LF_LATCH_CLOSE     0x01
+#define LF_LATCH_NO_DEADMAN    0x04  /* mode None: no supervision exists, so the pump arms no dead-man either */
 #define LF_LATCH_HOLD_ON_DEATH 0x02  /* the pump closes the valve the instant the supervisor's connection closes */
 #define LF_DCMD_OCCLUDE_NR 4    /* uint8: injected tube kink. Only inf-chaos sends it.   */
 #define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill. Only inf-gateway sends it. */

@@ -128,7 +128,7 @@ static int wait_episode(uint64_t head0, int max_ms)
 
 static int latched_now(void)
 {
-    uint64_t h = g_shm->sample_head;
+    uint64_t h = __atomic_load_n(&g_shm->sample_head, __ATOMIC_ACQUIRE);
     return h ? g_shm->samples[(h - 1) % LF_RING].latch != 0 : 0;
 }
 

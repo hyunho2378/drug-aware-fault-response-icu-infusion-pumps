@@ -159,8 +159,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         nbytes = sizeof(g_st);
         break;
     case LF_DCMD_MOTOR: {
-        if (msg->i.nbytes < (int)sizeof(float)) return EINVAL;
-        if (caller_uid(ctp) != LF_UID_CTL) return deny();   /* only the controller drives the motor */
+        if (caller_uid(ctp) != LF_UID_CTL) return deny();
+        if (ctp->size < (int)(sizeof(msg->i) + sizeof(float))) return EINVAL;   /* only the controller drives the motor */
         float m = lf_clampf(*(float *)data, 0.0f, 1.0f);
         pthread_mutex_lock(&g_mtx);
         g_st.motor = g_st.latch ? 0.0f : m;
@@ -170,11 +170,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
     /* one field per command: the fault injector can kink the tube but has no way to touch the latch */
     case LF_DCMD_LATCH: {
         if (caller_uid(ctp) != 0) return deny();      /* only the supervisor may open or close the valve */
-        if (msg->i.nbytes < 1) return EINVAL;
+        if (ctp->size < (int)(sizeof(msg->i) + 1)) return EINVAL;
         uint8_t raw = *(uint8_t *)data;
         uint8_t v = raw & LF_LATCH_CLOSE;
         pthread_mutex_lock(&g_mtx);
-        g_last_kick_us = lf_now_us();
+        g_last_kick_us = (raw & LF_LATCH_NO_DEADMAN) ? 0 : lf_now_us();   /* mode None: nothing supervises, so no dead-man */
         g_sup_ocb = ocb;
         g_hold_on_death = (raw & LF_LATCH_HOLD_ON_DEATH) != 0;
         if (!v) g_st.deadman = 0;
@@ -185,8 +185,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         break;
     }
     case LF_DCMD_OCCLUDE: {
-        if (msg->i.nbytes < 1) return EINVAL;
-        if (caller_uid(ctp) != LF_UID_CHAOS) return deny();   /* only the fault injector kinks the tube */
+        if (caller_uid(ctp) != LF_UID_CHAOS) return deny();
+        if (ctp->size < (int)(sizeof(msg->i) + 1)) return EINVAL;   /* only the fault injector kinks the tube */
         uint8_t v = *(uint8_t *)data;
         pthread_mutex_lock(&g_mtx);
         g_st.occluded = v ? 1 : 0;
