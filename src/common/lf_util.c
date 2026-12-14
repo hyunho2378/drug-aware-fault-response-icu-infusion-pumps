@@ -37,6 +37,8 @@ static void *map_block(const char *name, size_t size, int create, int rw, int ow
         (void)fchmod(fd, 0644);
         if (ftruncate(fd, (off_t)size) != 0) { close(fd); return NULL; }
     }
+    struct stat st;
+    if (!create && (fstat(fd, &st) != 0 || st.st_size < (off_t)size)) { close(fd); return NULL; }   /* a short file would fault on first touch */
     void *m = mmap(NULL, size, (create || rw) ? (PROT_READ | PROT_WRITE) : PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     return m == MAP_FAILED ? NULL : m;

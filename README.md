@@ -189,6 +189,7 @@ Earlier runs are kept in `docs/proof/summary-n20-v6.md`, `v5` and `v4`; their sc
 
 - A secpol policy for the image on top of the per-process uid and ability drop.
 - Start, stop and bolus still go from the dashboard server straight to the controller, and the supervisor's rate cap reads the controller's run and bolus flags. Routing them through the supervisor would let the cap use an operating state that only the supervisor writes.
+- Bound the priority each non-root process may take (`PROCMGR_AOP_SUBRANGE`), and put a secret token on the timer pulses of the supervisor and the pump model, so a compromised process cannot pre-empt them or feed them extra ticks. The acknowledge reaches the supervisor through the controller; a compromised controller that fakes a healthy recovery could send one itself.
 - A login for the dashboard server. It listens on port 8080 of the target and changes the pump for anyone who can reach the port; the demo runs on a local QEMU forward.
 - The supervisor's 5 ms loop still waits for the pump model's answer to a latch command (the model runs above the controller and answers within one step); a pump that hangs would hold the loop until the dead-man closes the valve.
 - Interviews with ICU nurses and pump firmware engineers to replace the budget targets with values from practice.

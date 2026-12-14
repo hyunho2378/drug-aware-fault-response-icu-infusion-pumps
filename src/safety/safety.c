@@ -697,6 +697,7 @@ int main(int argc, char **argv)
             g_shm->version = 2;
             g_shm->boot_us = g_sup->boot_us;
             g_shm->magic = LF_MAGIC;
+            g_shm->ctl.boots = 1;                      /* with a bad CRC: the next controller starts idle with the alarm, not silently stopped */
             g_sup->shm_bad++;
         }
     }
