@@ -115,8 +115,8 @@ typedef struct {
     float    value;     /* rate mL/h, bolus mL or sched mode                */
 } lf_cmd_t;
 
-/* acknowledge, sent by inf-ctl to inf-safety over QNX message passing; the supervisor checks the sender's
- * user id, so a process that can write the shared block still cannot fake a nurse's acknowledge */
+/* acknowledge, sent by inf-gateway to inf-safety over QNX message passing with the hold generation the nurse saw;
+ * the supervisor checks the sender's user id, so the controller cannot acknowledge its own hold */
 typedef struct {
     uint16_t type;      /* LF_CMD_ACK_ALARM                                  */
     uint16_t pad;

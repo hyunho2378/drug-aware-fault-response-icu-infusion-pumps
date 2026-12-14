@@ -93,7 +93,7 @@ Only our own software is measured. No QNX kernel/IPC benchmark numbers, no OS co
 
 ## Changes after the second review (v3, 2026-12-13)
 
-22. Acknowledge by generation. Every hold gets a new `sup_hold_gen`. The controller records the generation it has shown as an alarm and an acknowledge writes that generation to `ack_gen`; the valve opens only when `ack_gen == sup_hold_gen`. An acknowledge that was in flight when a new hold started cannot open the new hold.
+22. Acknowledge by generation. Every hold gets a new `sup_hold_gen`. The bedside screen sends the generation it displayed with the acknowledge; the dashboard server passes it to the supervisor, which records it as `sup_ack_gen`; the valve opens only when it equals `sup_hold_gen`. An acknowledge that was in flight when a new hold started cannot open the new hold.
 23. Over-delivery is summed in 50 ms blocks: each block adds max(0, delivered - expected). Two bursts separated by a gap add up; ripple inside a block cancels. A trip that opens its own episode carries the excess of the last 200 ms (supersedes change 17 on this point).
 24. Held means the pump confirms the latch (`st.latch`), not a controller alarm. Once a hold was released in an episode, a later hold is not the safe state: the episode then needs recovery within 10 s of the release or fails.
 25. A free-flow OVERRATE on a stopped pump holds every drug. A RESUME cap release re-checks the drug and mode before opening. An OVERRATE whose latch is not confirmed still opens the hold and the episode; the latch is re-applied every tick.

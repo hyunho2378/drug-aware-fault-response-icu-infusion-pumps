@@ -24,11 +24,11 @@ out += ['', '| Stop mode, nurse response | Median gap s (kill_ctl) | Pass at 1 s
 g = sorted(float(r['gap_s']) for r in rows if r['drug'] == 'Norepinephrine' and r['mode'] == '1' and r['fault'] == 'kill_ctl')
 if g:
     for t in [3.0, 7.5, 17.5, 444.0]:
-        m = [max(0.0, x - SCRIPTED) + t for x in g]
+        m = [x + (t - SCRIPTED) for x in g]   # keeps the measured spread: no clipping at the scripted response
         m.sort()
         out.append('| %.1f s | %.2f | %d/%d |' % (t, m[len(m) // 2], sum(1 for x in m if x <= 1.0), len(m)))
 # Two dimensions: gap budget x nurse response, Stop mode, controller faults (kill_ctl and hang_ctl pooled).
-# Method: measured Stop gap minus the scripted 3 s response plus the substituted response, compared with the budget.
+# Method: measured Stop gap minus the scripted 3 s response plus the substituted response (a measured gap just under 3 s keeps its spread), compared with the budget.
 # Sources: JMIR Human Factors 2019 (median restart time 7.5 s and 17.5 s for short half-life drugs, maximum 444 s).
 resp = [3.0, 7.5, 17.5, 60.0, 444.0]
 gs = sorted(float(r['gap_s']) for r in rows if r['drug'] == 'Norepinephrine' and r['mode'] == '1' and r['fault'] in ('kill_ctl', 'hang_ctl'))
@@ -38,7 +38,7 @@ if gs:
     for b in budgets:
         cells = []
         for t in resp:
-            m = [max(0.0, x - SCRIPTED) + t for x in gs]
+            m = [x + (t - SCRIPTED) for x in gs]
             cells.append('%d/%d' % (sum(1 for x in m if x <= b), len(m)))
         out.append('| %d s | ' % b + ' | '.join(cells) + ' |')
 text = '\n'.join(out)

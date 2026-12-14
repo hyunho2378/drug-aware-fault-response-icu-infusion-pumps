@@ -6,7 +6,7 @@ Every excerpt below is from this repository, shortened only where marked with `.
 
 **You need**: QNX SDP 8.0 (`source ~/qnx800/qnxsdp-env.sh`), a QNX 8.0 target (QEMU image from `scripts/mkimage.sh` works), and a C compiler on your host for the unit tests.
 
-**You will use**: pulses, fixed-priority channels, `name_attach`, a resource manager with devctl, `spawn` and `waitpid` in a helper thread, POSIX timers that deliver pulses, and two shared-memory blocks with one writer each.
+**You will use**: pulses, fixed-priority channels, `name_attach`, a resource manager with devctl, `spawn` and `waitpid` in a helper thread, POSIX timers that deliver pulses, and two shared-memory blocks, one owned by the supervisor and one by the controller.
 
 ## Step 1 (3 min): put the decision in a table
 
