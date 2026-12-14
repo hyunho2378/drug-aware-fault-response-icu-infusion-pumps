@@ -169,7 +169,6 @@ static void *suite(void *arg)
             f.arg = f.type == LF_FAULT_CPU_HOG ? 3 : f.type == LF_FAULT_OCCLUDE ? 1 : 0;
             apply(&f);
             if (f.type == LF_FAULT_OCCLUDE || f.type == LF_FAULT_BOUNCE || f.type == LF_FAULT_HANG_CTL) {
-                /* a wrong rate entry is not seen at the bedside for a while: leave it 9 s, a kink or a freeze 3 s */
                 /* a mode that raises the alarm gets the same 3 s scripted response as a kink; with no alarm (mode None) the wrong rate stays 9 s */
                 usleep(f.type == LF_FAULT_BOUNCE && g_shm->sup_mode == LF_SUP_NONE ? 9000000 : 3000000);
                 if (f.type == LF_FAULT_OCCLUDE) { set_occlusion(0); usleep(1000000); }   /* nurse frees the line, pressure falls */

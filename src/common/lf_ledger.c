@@ -181,10 +181,10 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
         uint64_t age = now > L->ep_start_us ? now - L->ep_start_us : 0;
         if (ok && c->ok_since_us && (L->ep_tripped || L->ep_gap_s > 0) && !c->ep_resume_us) c->ep_resume_us = c->ok_since_us;
         if (!ok) c->ep_resume_us = 0;
-        /* a nurse's acknowledge starts a fresh 10 s for the pump to get back in band */
+        /* a nurse's acknowledge starts a fresh 20 s for the pump to get back in band */
         if (c->ep_was_held && !in->held) { c->ep_free_since_us = now; c->ep_released = 1; }
         c->ep_was_held = in->held;
-        /* still held and never released: 10 s from the fault. Once released: 10 s from the release,
+        /* still held and never released: 20 s from the fault. Once released: 20 s from the release,
          * and a later hold no longer counts as the safe state. */
         int held_safe = in->held && !c->ep_released;
         int timeout = held_safe ? age >= LF_LG_TIMEOUT_US : now - c->ep_free_since_us >= LF_LG_TIMEOUT_US;
