@@ -144,6 +144,22 @@ static int ctl_cmd(int type, float value)
     return rc < 0 ? -1 : r.status;
 }
 
+/* The scripted nurse of the experiment: acknowledges a hold the way the dashboard server does, with the generation
+ * that is open now, then clears the controller's alarm. */
+static int nurse_ack(void)
+{
+    if (g_sup->sup_hold) {
+        int coid = name_open(LF_NAME_SAFETY, 0);
+        if (coid >= 0) {
+            lf_ack_t a = { LF_CMD_ACK_ALARM, 0, g_sup->sup_hold_gen };
+            (void)MsgSend(coid, &a, sizeof(a), NULL, 0);
+            name_close(coid);
+            for (int i = 0; i < 40 && g_sup->sup_hold; i++) usleep(10000);
+        }
+    }
+    return ctl_cmd(LF_CMD_ACK_ALARM, 0);
+}
+
 static int apply(const lf_fault_t *f);
 static volatile int g_suite_runs;
 
@@ -166,12 +182,12 @@ static int latched_now(void)
 static void baseline(void)
 {
     sup_send(LF_CH_STORM_RESET, 0, 0);  /* each run is an independent fault: the repeated-fault cap starts over */
-    ctl_cmd(LF_CMD_ACK_ALARM, 0);
+    nurse_ack();
     ctl_cmd(LF_CMD_SET_RATE, g_sup->order_rate);
     ctl_cmd(LF_CMD_START, 0);
     /* every run starts from the same state: no hold open and the valve open, whatever mode is running */
     for (int w = 0; w < 400 && (g_sup->sup_hold || latched_now()); w++) {
-        if (w % 20 == 19) { ctl_cmd(LF_CMD_ACK_ALARM, 0); ctl_cmd(LF_CMD_START, 0); }
+        if (w % 20 == 19) { nurse_ack(); ctl_cmd(LF_CMD_START, 0); }
         usleep(50000);
     }
 }
@@ -212,7 +228,7 @@ static void *suite(void *arg)
             } else {
                 usleep(3000000);
             }
-            ctl_cmd(LF_CMD_ACK_ALARM, 0);                                                /* nurse acknowledges */
+            nurse_ack();                                                                 /* nurse acknowledges */
             ctl_cmd(LF_CMD_START, 0);
             wait_episode(h0, 30000);
             g_suite_done_local++;

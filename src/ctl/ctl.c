@@ -97,8 +97,7 @@ static void set_motor(float m)
 
 static int held_unacked(void)
 {
-    if (!__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE)) return 0;
-    return __atomic_load_n(&g_sup->sup_ack_gen, __ATOMIC_ACQUIRE) != __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE) != 0;   /* until the supervisor has opened the valve */
 }
 
 static int blocked(void)
@@ -331,7 +330,8 @@ int main(void)
         g_st->rate_set = g_sup->order_rate > 0.0f ? lf_clampf(g_sup->order_rate, 0.0f, drug_max_rate()) : 0.0f;
         g_st->bolus_left_ml = 0.0f;
         /* a pressor goes on at the prescribed rate with the alarm showing; a drug that holds waits for a nurse */
-        int keep_going = lf_drugs[g_sup->drug < LF_NDRUGS ? g_sup->drug : 0].policy == LF_POL_RESUME && g_st->rate_set > 0.0f;
+        int keep_going = lf_drugs[g_sup->drug < LF_NDRUGS ? g_sup->drug : 0].policy == LF_POL_RESUME && g_st->rate_set > 0.0f &&
+                         g_sup->sup_mode == LF_SUP_DRUG && g_sup->run_good && !g_sup->sup_hold && !g_sup->storm;   /* the supervisor's own record: it was running */
         g_st->running = keep_going ? 1 : 0;
         g_st->mode = keep_going ? LF_MODE_RUN : LF_MODE_ALARM;
         g_st->alarm = LF_ALARM_WATCHDOG;

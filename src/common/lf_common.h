@@ -285,7 +285,7 @@ typedef struct {
     volatile uint32_t last_fault;   /* last injected fault the injector reported (LF_FAULT_*)  */
     volatile uint32_t ctl_started;  /* set by the supervisor at the first controller READY: later controllers must find a valid block */
     volatile uint32_t sup_ack_gen;  /* hold generation a nurse acknowledged; written by the supervisor only */
-    uint32_t pad6;
+    volatile uint32_t run_good;     /* the controller's run flag, copied by the supervisor while the controller block is valid */
     volatile uint64_t last_fault_us;/* CLOCK_MONOTONIC (us) of that report, kept for a restarted supervisor */
 } lf_sup_t;
 

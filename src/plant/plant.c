@@ -94,7 +94,7 @@ static void step(float dt)
         g_st.deadman_gap_us = (uint32_t)(now - g_last_kick_us);
     }
     float motor = g_st.motor;
-    if (g_motor_us) motor = lf_motor_limit(motor, now - g_motor_us, g_order_ml_h, FLOW_MAX_ML_H);
+    if (g_motor_us) { motor = lf_motor_limit(motor, now - g_motor_us, g_order_ml_h, FLOW_MAX_ML_H); g_st.motor = motor; }
     int open = g_st.valve_open && !g_st.latch;
     float target = open ? motor * FLOW_MAX_ML_H : 0.0f;
     if (g_st.reservoir_ml <= 0.0f)

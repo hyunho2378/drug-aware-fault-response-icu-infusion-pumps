@@ -282,6 +282,20 @@ static int gw_ack(uint32_t gen)
     return rc;
 }
 
+/* plain decimal digits only: no sign, no space, no 0x, no fraction */
+static int parse_uint(const char *s, unsigned long max, unsigned long *out)
+{
+    if (!s || !*s) return -1;
+    unsigned long v = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        v = v * 10 + (unsigned long)(*p - '0');
+        if (v > max) return -1;
+    }
+    *out = v;
+    return 0;
+}
+
 static const char *qparam(const char *q, const char *key, char *out, size_t cap)
 {
     size_t kl = strlen(key);
@@ -303,7 +317,6 @@ static void api_cmd(int fd, const char *q)
 {
     char t[32] = "", v[32] = "0";
     qparam(q, "type", t, sizeof(t));
-    qparam(q, "value", v, sizeof(v));
     lf_cmd_t c;
     memset(&c, 0, sizeof(c));
     int has_v = qparam(q, "value", v, sizeof(v)) != NULL;
@@ -314,13 +327,15 @@ static void api_cmd(int fd, const char *q)
     if (need_v && (!has_v || vend == v || *vend != 0 || errno == ERANGE)) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", sizeof("{\"ok\":0,\"err\":\"value\"}") - 1); return; }
     if (!(c.value == c.value) || c.value > 1e9f || c.value < -1e9f) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", sizeof("{\"ok\":0,\"err\":\"value\"}") - 1); return; }
     if (!strcmp(t, "drug")) {
-        int i = atoi(v);
+        unsigned long pu = 0;
+        int i = parse_uint(v, 1000, &pu) == 0 ? (int)pu : -1;
         if (i < 0 || i >= LF_NDRUGS) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"drug\"}", sizeof("{\"ok\":0,\"err\":\"drug\"}") - 1); return; }
         if (gw_send(LF_GW_SET_DRUG, (uint32_t)i, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", sizeof("{\"ok\":0,\"err\":\"supervisor\"}") - 1); return; }
         c.type = LF_CMD_SET_RATE;
         c.value = lf_drugs[i].rate_ml_h;
     } else if (!strcmp(t, "supmode")) {
-        int m = atoi(v);
+        unsigned long mu = 0;
+        int m = parse_uint(v, 1000, &mu) == 0 ? (int)mu : -1;
         if (m < LF_SUP_NONE || m > LF_SUP_DRUG) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"mode\"}", sizeof("{\"ok\":0,\"err\":\"mode\"}") - 1); return; }
         if (gw_send(LF_GW_SET_MODE, (uint32_t)m, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", sizeof("{\"ok\":0,\"err\":\"supervisor\"}") - 1); return; }
         char out[48];
@@ -339,11 +354,16 @@ static void api_cmd(int fd, const char *q)
         c.type = LF_CMD_ACK_ALARM;
         if (__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE)) {
             char gs[16] = "";
-            uint32_t gen = qparam(q, "gen", gs, sizeof(gs)) ? (uint32_t)strtoul(gs, NULL, 10) : __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
-            if (gw_ack(gen) != 0) { reply(fd, 200, "application/json", "{\"ok\":0,\"rc\":0,\"status\":-16}", sizeof("{\"ok\":0,\"rc\":0,\"status\":-16}") - 1); return; }
+            unsigned long gu = 0;
+            uint32_t gen = qparam(q, "gen", gs, sizeof(gs)) ? (parse_uint(gs, 0xffffffffUL, &gu) == 0 ? (uint32_t)gu : 0u) : __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
+            if (gen == 0 || gw_ack(gen) != 0) { reply(fd, 200, "application/json", "{\"ok\":0,\"rc\":0,\"status\":-16}", sizeof("{\"ok\":0,\"rc\":0,\"status\":-16}") - 1); return; }
             for (int i = 0; i < 60 && __atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_sup->sup_ack_gen, __ATOMIC_ACQUIRE) == gen; i++) {
                 if (__atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE) != gen) break;
                 usleep(10000);          /* the supervisor opens the valve on its next tick */
+            }
+            if (__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE) == gen) {
+                reply(fd, 200, "application/json", "{\"ok\":0,\"rc\":0,\"status\":-16}", sizeof("{\"ok\":0,\"rc\":0,\"status\":-16}") - 1);   /* accepted but not yet released */
+                return;
             }
         }
     }
