@@ -43,6 +43,7 @@ void lf_ledger_mark_trip(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int d
 uint8_t lf_ledger_score(int drug, int fault, float gap_s, float over_ml, uint32_t trip_ms, int timed_out, int held)
 {
     const lf_drug_t *d = drug_of(drug);
+    if (fault == 0) return 0;                          /* no injected fault: the watchdog fired on its own, which counts against the arm */
     if (d->policy == LF_POL_RESUME)
         return (!timed_out && gap_s <= d->gap_budget_s && over_ml <= d->over_budget_ml) ? 1 : 0;
     /* HOLD drugs: stopping is the safe state, so the gap is not scored. A dead or frozen controller must

@@ -158,10 +158,11 @@ static void json_state(sbuf_t *b, uint64_t *sample_cursor, uint64_t *event_curso
     const lf_ctl_state_t *c = &g_shm->ctl;
     sb_add(b, ",\"ctl\":{\"rate\":%.1f,\"mode\":%u,\"alarm\":%u,\"sched\":%u,\"running\":%u,\"boots\":%u,\"bolus\":%.3f}",
            c->rate_set, c->mode, c->alarm, c->sched, c->running, c->boots, c->bolus_left_ml);
-    sb_add(b, ",\"stat\":{\"cycles\":%u,\"dmiss\":%u,\"jmiss\":%u,\"trips\":%u,\"trip_us\":%u,\"recover_ms\":%u,\"hb_gap\":%u,\"stalls\":%u,\"storm\":%u,\"storm_count\":%u,\"shm_bad\":%u}",
+    sb_add(b, ",\"stat\":{\"cycles\":%u,\"dmiss\":%u,\"jmiss\":%u,\"trips\":%u,\"trip_us\":%u,\"recover_ms\":%u,\"hb_gap\":%u,\"stalls\":%u,\"storm\":%u,\"storm_count\":%u,\"shm_bad\":%u,\"hold\":%u,\"hold_gen\":%u}",
            g_shm->cycles_total, g_shm->deadline_misses, g_shm->jitter_misses, g_sup->trips,
            g_sup->last_trip_us, g_sup->last_recover_ms, g_sup->hb_last_gap_us, g_sup->stalls,
-           (unsigned)g_sup->storm, g_sup->storm_count, g_sup->shm_bad);
+           (unsigned)g_sup->storm, g_sup->storm_count, g_sup->shm_bad,
+           (unsigned)__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE), __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE));
 
     sb_add(b, ",\"procs\":[");
     int first = 1;
@@ -260,6 +261,27 @@ static void serve_file(int fd, const char *url)
     close(f);
 }
 
+/* the nurse's acknowledge goes straight to the supervisor with the hold generation the nurse saw */
+static int gw_ack(uint32_t gen)
+{
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    static int coid = -1;
+    lf_ack_t a = { LF_CMD_ACK_ALARM, 0, gen };
+    int rc = -ENOENT;
+    pthread_mutex_lock(&m);
+    for (int tries = 0; tries < 2; tries++) {
+        if (coid < 0) coid = name_open(LF_NAME_SAFETY, 0);
+        if (coid < 0) break;
+        if (MsgSend(coid, &a, sizeof(a), NULL, 0) >= 0) { rc = 0; break; }
+        rc = -errno;
+        if (rc == -EBUSY || rc == -EPERM) break;           /* answered: the supervisor refused this acknowledge */
+        name_close(coid);
+        coid = -1;
+    }
+    pthread_mutex_unlock(&m);
+    return rc;
+}
+
 static const char *qparam(const char *q, const char *key, char *out, size_t cap)
 {
     size_t kl = strlen(key);
@@ -284,7 +306,12 @@ static void api_cmd(int fd, const char *q)
     qparam(q, "value", v, sizeof(v));
     lf_cmd_t c;
     memset(&c, 0, sizeof(c));
-    c.value = (float)atof(v);
+    int has_v = qparam(q, "value", v, sizeof(v)) != NULL;
+    char *vend = NULL;
+    errno = 0;
+    c.value = strtof(v, &vend);
+    int need_v = !strcmp(t, "drug") || !strcmp(t, "supmode") || !strcmp(t, "rate") || !strcmp(t, "bolus") || !strcmp(t, "sched");
+    if (need_v && (!has_v || vend == v || *vend != 0 || errno == ERANGE)) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", sizeof("{\"ok\":0,\"err\":\"value\"}") - 1); return; }
     if (!(c.value == c.value) || c.value > 1e9f || c.value < -1e9f) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", sizeof("{\"ok\":0,\"err\":\"value\"}") - 1); return; }
     if (!strcmp(t, "drug")) {
         int i = atoi(v);
@@ -308,7 +335,18 @@ static void api_cmd(int fd, const char *q)
     else if (!strcmp(t, "bolus")) c.type = LF_CMD_BOLUS;
     else if (!strcmp(t, "start")) c.type = LF_CMD_START;
     else if (!strcmp(t, "stop")) c.type = LF_CMD_STOP;
-    else if (!strcmp(t, "ack")) c.type = LF_CMD_ACK_ALARM;
+    else if (!strcmp(t, "ack")) {
+        c.type = LF_CMD_ACK_ALARM;
+        if (__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE)) {
+            char gs[16] = "";
+            uint32_t gen = qparam(q, "gen", gs, sizeof(gs)) ? (uint32_t)strtoul(gs, NULL, 10) : __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
+            if (gw_ack(gen) != 0) { reply(fd, 200, "application/json", "{\"ok\":0,\"rc\":0,\"status\":-16}", sizeof("{\"ok\":0,\"rc\":0,\"status\":-16}") - 1); return; }
+            for (int i = 0; i < 60 && __atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE) && __atomic_load_n(&g_sup->sup_ack_gen, __ATOMIC_ACQUIRE) == gen; i++) {
+                if (__atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE) != gen) break;
+                usleep(10000);          /* the supervisor opens the valve on its next tick */
+            }
+        }
+    }
     else if (!strcmp(t, "sched")) c.type = LF_CMD_SET_SCHED;
     else if (!strcmp(t, "resetstats")) {
         gw_send(LF_GW_RESET, 0, 0, 0);
@@ -496,6 +534,8 @@ static void *client(void *arg)
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     struct timeval tv = { 5, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct timeval tw = { 3, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tw, sizeof(tw));   /* a client that stops reading cannot hold a slot for ever */
 
     char req[4096];
     size_t got = 0;

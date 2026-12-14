@@ -44,6 +44,7 @@
 #define LF_DCMD_LATCH   __DIOT(_DCMD_MISC, LF_DCMD_LATCH_NR, uint8_t)
 #define LF_DCMD_OCCLUDE __DIOT(_DCMD_MISC, LF_DCMD_OCCLUDE_NR, uint8_t)
 #define LF_DCMD_REFILL  __DIOT(_DCMD_MISC, LF_DCMD_REFILL_NR, uint8_t)
+#define LF_DCMD_ORDER   __DIOT(_DCMD_MISC, LF_DCMD_ORDER_NR, float)
 
 #define FLOW_MAX_ML_H   600.0f   /* flow at motor = 1.0                    */
 #define MOTOR_TAU_S     0.12f    /* first order motor and tube lag          */
@@ -51,6 +52,8 @@
 
 static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
 static lf_plant_state_t g_st;
+static uint64_t g_motor_us;      /* time of the controller's last motor command; 0 until the first */
+static float g_order_ml_h;       /* prescribed rate from the supervisor: the ceiling while the controller is silent */
 static float g_flow_true;        /* mL/h, no noise                          */
 static float g_pressure_true;    /* kPa                                     */
 static double g_stored_ml;        /* volume held in a kinked, stretched line */
@@ -91,6 +94,7 @@ static void step(float dt)
         g_st.deadman_gap_us = (uint32_t)(now - g_last_kick_us);
     }
     float motor = g_st.motor;
+    if (g_motor_us) motor = lf_motor_limit(motor, now - g_motor_us, g_order_ml_h, FLOW_MAX_ML_H);
     int open = g_st.valve_open && !g_st.latch;
     float target = open ? motor * FLOW_MAX_ML_H : 0.0f;
     if (g_st.reservoir_ml <= 0.0f)
@@ -167,6 +171,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         float m = lf_clampf(*(float *)data, 0.0f, 1.0f);
         pthread_mutex_lock(&g_mtx);
         g_st.motor = g_st.latch ? 0.0f : m;
+        g_motor_us = lf_now_us();
         pthread_mutex_unlock(&g_mtx);
         break;
     }
@@ -193,6 +198,15 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         uint8_t v = *(uint8_t *)data;
         pthread_mutex_lock(&g_mtx);
         g_st.occluded = v ? 1 : 0;
+        pthread_mutex_unlock(&g_mtx);
+        break;
+    }
+    case LF_DCMD_ORDER: {
+        if (caller_uid(ctp) != 0) return deny();      /* only the supervisor tells the pump the prescribed rate */
+        if (ctp->size < (int)(sizeof(msg->i) + sizeof(float))) return EINVAL;
+        float o = *(float *)data;
+        pthread_mutex_lock(&g_mtx);
+        g_order_ml_h = lf_clampf(o, 0.0f, FLOW_MAX_ML_H);
         pthread_mutex_unlock(&g_mtx);
         break;
     }

@@ -326,6 +326,8 @@ static void test_audit_fixes(void)
     CHECK(lf_bolus_rate(DEXMED) > 0.0f && lf_bolus_rate(NOREPI) == 0.0f, "BOLUS: only dexmedetomidine has a bolus rate; a bolus on another drug ends");
     CHECK(lf_trip_holds(LF_SUP_NONE, INSULIN) == 0 && lf_trip_holds(LF_SUP_NONE, NOREPI) == 0, "NONE: no supervisor, no hold");
     CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_SAFETY, 0.0f, 0.0f, 0xffffffffu, 0, 0) == 0, "KILL_SAFETY: no valve closure is no pass for a HOLD drug");
+    CHECK(lf_ledger_score(INSULIN, 0, 0.0f, 0.0f, 0xffffffffu, 0, 1) == 0, "spontaneous trip (no injected fault) fails for a HOLD drug");
+    CHECK(lf_ledger_score(NOREPI, 0, 0.0f, 0.0f, 0xffffffffu, 0, 0) == 0, "spontaneous trip (no injected fault) fails for a RESUME drug");
     CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_SAFETY, 0.0f, 0.0f, 40, 0, 1) == 1, "KILL_SAFETY: valve closed in 40 ms passes");
     for (int d = 0; d < LF_NDRUGS; d++)
         CHECK(lf_drugs[d].max_rate_ml_h >= lf_drugs[d].rate_ml_h, "LIB: %s order is inside its max rate", lf_drugs[d].name);

@@ -38,6 +38,7 @@ test:
 	mkdir -p build
 	cc -O1 -Wall -Wextra -std=gnu11 -o build/test_pid tests/test_pid.c -lm && ./build/test_pid
 	cc -O1 -Wall -Wextra -Werror -std=gnu11 -o build/test_ledger tests/host/test_ledger.c src/common/lf_ledger.c && ./build/test_ledger
+	cc -O1 -Wall -Wextra -Werror -std=gnu11 -o build/test_motor tests/host/test_motor_limit.c && ./build/test_motor
 
 clean:
 	rm -rf build

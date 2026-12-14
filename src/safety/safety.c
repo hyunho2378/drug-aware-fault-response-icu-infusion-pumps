@@ -52,6 +52,7 @@
 
 #define LF_DCMD_READ   __DIOF(_DCMD_MISC, LF_DCMD_READ_NR, lf_plant_state_t)
 #define LF_DCMD_LATCH  __DIOT(_DCMD_MISC, LF_DCMD_LATCH_NR, uint8_t)
+#define LF_DCMD_ORDER  __DIOT(_DCMD_MISC, LF_DCMD_ORDER_NR, float)
 
 extern char **environ;
 
@@ -341,6 +342,9 @@ static void ledger_tick(uint64_t now)
         lf_ledger_mark_trip(&g_lg, &g_sup->ledger, st.deadman_us, g_sup->drug, g_sup->sup_mode);
         lf_ledger_note_wd(&g_lg);
         if (lf_hold_new_gen(g_hold, resume_allowed())) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }   /* a new trip is a new generation */
+        else if (g_state == 0) {                     /* RESUME drug: reopen only after the controller shows 5 clean heartbeats */
+            g_state = 1; g_hb_clean = 0; g_latch_want = 1; g_trip_start_us = now; g_cap_release_at_us = 0;
+        }
         logf_("dead-man fired after %u us of supervisor silence", st.deadman_gap_us);
     }
     if (st.denied != g_denied_seen) {
@@ -353,6 +357,11 @@ static void ledger_tick(uint64_t now)
         lf_event(g_shm, LF_EV_SUP_LOST, LF_P_PLANT, 0, (int32_t)st.suplost_count);
         g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG);        /* a new hold, or a new generation of the open one */
     }
+    {   /* the pump caps the motor at the prescribed rate while the controller is silent */
+        float o = g_sup->order_rate;
+        if (g_pump_fd >= 0) (void)devctl(g_pump_fd, LF_DCMD_ORDER, &o, sizeof(o), NULL);
+    }
+    if (g_hold) g_latch_want = 1;                  /* a hold always means a shut valve, whatever released it before */
     int mismatch = st.latch != (uint8_t)g_latch_want;
     if (pump_latch(g_latch_want) == 0 && mismatch)
         logf_("latch re-applied (%d)", g_latch_want);
@@ -446,6 +455,7 @@ static void trip(const char *why, int ctl_dead)
     g_trip_start_us = g_last_hb_us ? g_last_hb_us : t;
     g_state = 1;
     g_hb_clean = 0;
+    g_cap_release_at_us = 0;                         /* a scheduled release belongs to the controller that just died */
     lf_event(g_shm, LF_EV_TRIP, LF_P_SAFETY, (int32_t)to_safe, ctl_dead);
     logf_("TRIP (%s): valve %s %u us after last good heartbeat", why, latched ? "closed" : "NOT CONFIRMED", to_safe);
 
@@ -611,6 +621,89 @@ static void adopt(void)
           g_latch_want ? "held until the controller is healthy" : "dosing continues");
 }
 
+/* ---- controller block integrity ------------------------------------------------------------------------
+ * inf-ctl owns the block and could truncate it, unlink it or replace it. The supervisor reads it every tick:
+ *  - a truncated file raises SIGBUS or SIGSEGV on the supervisor's own mapping. The handler maps zero pages over the block
+ *    and flags it, the loop then rebuilds it. The instruction that faulted runs again on the zero page.
+ *  - once every 100 ms the name is opened again and compared with the object the supervisor mapped (same inode,
+ *    full size, still linked). A mismatch rebuilds the block as well. */
+static volatile sig_atomic_t g_blk_fault;
+static ino_t g_blk_ino;
+static dev_t g_blk_dev;
+static uint64_t g_blk_check_us;
+
+static void sigbus_handler(int sig, siginfo_t *si, void *uc)
+{
+    (void)uc;
+    char *a = (char *)si->si_addr;
+    if (g_shm && a >= (char *)g_shm && a < (char *)g_shm + sizeof(lf_shm_t)) {
+        if (mmap((void *)g_shm, sizeof(lf_shm_t), PROT_READ | PROT_WRITE, MAP_FIXED | MAP_ANON | MAP_PRIVATE, -1, 0) != MAP_FAILED) {
+            g_blk_fault = 1;
+            return;
+        }
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void blk_remember(void)
+{
+    struct stat st;
+    int fd = shm_open(LF_SHM_NAME, O_RDONLY, 0);
+    if (fd < 0) return;
+    if (fstat(fd, &st) == 0) { g_blk_ino = st.st_ino; g_blk_dev = st.st_dev; }
+    close(fd);
+}
+
+static int blk_sound(void)
+{
+    struct stat st;
+    int fd = shm_open(LF_SHM_NAME, O_RDONLY, 0);
+    if (fd < 0) return 0;                                   /* unlinked */
+    int ok = fstat(fd, &st) == 0 && st.st_nlink > 0 && st.st_size >= (off_t)sizeof(lf_shm_t) &&
+             st.st_ino == g_blk_ino && st.st_dev == g_blk_dev;
+    close(fd);
+    return ok;
+}
+
+/* a fresh block: zeroed, so the next controller finds no valid state and starts idle with the alarm */
+static void blk_rebuild(const char *why)
+{
+    pid_t cp = g_sup->procs[LF_P_CTL].pid;
+    if (cp > 0 && kill(cp, SIGKILL) == 0)
+        for (int i = 0; i < 100 && kill(cp, 0) == 0; i++) usleep(1000);
+    lf_shm_t *old = g_shm;
+    shm_unlink(LF_SHM_NAME);
+    lf_shm_t *n = lf_shm_open(1);
+    if (!n) { logf_("controller block rebuild failed (%s)", why); return; }
+    n->boot_us = g_sup->boot_us;
+    g_shm = n;
+    g_ev_seen = 0;
+    if (old) munmap(old, sizeof(*old));
+    blk_remember();
+    g_blk_fault = 0;
+    g_sup->shm_bad++;
+    lf_event(g_shm, LF_EV_SHM_BAD, LF_P_SAFETY, 0, 2);
+    logf_("controller block damaged (%s): rebuilt, the next controller starts idle with the alarm", why);
+    /* readers hold the old object: the server and the injector start again and map the new one */
+    for (int k = 0; k < NCHILD; k++) {
+        int idx = g_children[k].idx;
+        if (idx == LF_P_GATEWAY || idx == LF_P_CHAOS) {
+            pid_t rp = g_sup->procs[idx].pid;
+            if (rp > 0) kill(rp, SIGKILL);
+        }
+    }
+    trip("controller block damaged", 0);
+}
+
+static void blk_watch(uint64_t now)
+{
+    if (!g_blk_fault && now - g_blk_check_us < 100000) return;
+    g_blk_check_us = now;
+    if (g_blk_fault) blk_rebuild("truncated, SIGBUS");
+    else if (!blk_sound()) blk_rebuild("replaced, unlinked or shortened");
+}
+
 static void tick(void)
 {
     uint64_t now = lf_now_us();
@@ -661,6 +754,17 @@ static void tick(void)
         ctl_age > 8000000)
         trip("no first heartbeat", 0);
 
+    /* the controller has been gone too long: every drug stops, pressors included, and the alarm shows */
+    if (g_sup->sup_mode != LF_SUP_NONE && g_state == 1 && !g_hold && g_trip_start_us &&
+        now - g_trip_start_us > LF_CTL_GAP_MAX_US) {
+        lf_event(g_shm, LF_EV_CTL_GAP, LF_P_SAFETY, (int32_t)((now - g_trip_start_us) / 1000), g_sup->drug);
+        logf_("no healthy controller %u ms after the trip: valve latched until acknowledged", (unsigned)((now - g_trip_start_us) / 1000));
+        g_latch_want = 1;
+        pump_latch(1);
+        hold_start(LF_ALARM_WATCHDOG);
+    }
+
+    blk_watch(now);
     ledger_tick(lf_now_us());
 
     if (g_sup->sup_mode != LF_SUP_NONE && g_state == 0 && g_sup->procs[LF_P_CTL].alive && g_last_hb_us &&
@@ -688,8 +792,9 @@ int main(int argc, char **argv)
         g_sup = old;
         adopting = 1;
         g_shm = lf_shm_open(0);
-        if (!g_shm) g_shm = lf_shm_open(1);
-        if (g_shm && g_shm->magic != LF_MAGIC) {      /* damaged controller block: start a fresh one, keep the supervisor state */
+        int rebuilt = 0;
+        if (!g_shm) { g_shm = lf_shm_open(1); rebuilt = 1; }      /* file gone or short: lf_shm_open(1) stamps the magic itself */
+        if (g_shm && (rebuilt || g_shm->magic != LF_MAGIC)) {      /* damaged controller block: start a fresh one, keep the supervisor state */
             pid_t cp = g_sup->procs[LF_P_CTL].pid;     /* the running controller still maps the old contents: stop it first */
             if (cp > 0 && kill(cp, SIGKILL) == 0)
                 for (int i = 0; i < 200 && kill(cp, 0) == 0; i++) usleep(1000);
@@ -710,6 +815,16 @@ int main(int argc, char **argv)
     }
     if (!g_shm || !g_sup) { perror("inf-safety: shared memory"); return 1; }
     lf_ledger_init(&g_lg);
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_sigaction = sigbus_handler;
+        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGBUS, &sa, NULL);
+        sigaction(SIGSEGV, &sa, NULL);               /* QNX reports a page beyond a shortened file as SIGSEGV */
+        blk_remember();
+    }
     if (!adopting) {
         lf_proc_register(g_sup, LF_P_SAFETY, "inf-safety", getpid(), LF_PRIO_SAFETY, 0);
         lf_event(g_shm, LF_EV_BOOT, LF_P_SAFETY, 0, 0);
@@ -785,7 +900,7 @@ int main(int argc, char **argv)
                 else if (rx.p.code == LF_PULSE_SPAWNED)  /* only the helper thread of this process */
                     bad = crc != 0 || pci.pid != getpid();
                 else                                     /* heartbeat and READY: only the controller's user id */
-                    bad = crc != 0 || pci.cred.euid != LF_UID_CTL;
+                    bad = crc != 0 || pci.cred.euid != LF_UID_CTL || (g_sup->procs[LF_P_CTL].pid > 0 && pci.pid != g_sup->procs[LF_P_CTL].pid);   /* only the current controller instance */
                 if (bad) {
                     /* a pulse whose sender cannot be looked up is stale (it was queued while this process was
                      * stopped and its connection is gone): dropped without a log entry. A sender that can be
@@ -826,6 +941,7 @@ int main(int argc, char **argv)
                 collect_spawns();
                 break;
             case LF_PULSE_READY:
+                g_sup->ctl_started = 1;
                 g_last_hb_us = lf_now_us();
                 g_hb_clean = 0;
                 g_ready_seen = 1;
@@ -904,9 +1020,9 @@ int main(int argc, char **argv)
             continue;
         }
         if (rx.type == LF_CMD_ACK_ALARM && info.msglen >= (int)sizeof(lf_ack_t)) {
-            /* only the controller may acknowledge; the kernel tells us who sent the message */
+            /* only the dashboard server may acknowledge, with the generation the nurse saw; the kernel tells us who sent the message */
             struct _client_info ci;
-            int ok = ConnectClientInfo(info.scoid, &ci, 0) == 0 && ci.cred.euid == LF_UID_CTL;
+            int ok = ConnectClientInfo(info.scoid, &ci, 0) == 0 && ci.cred.euid == LF_UID_GATEWAY;   /* the operator path, not the controller */
             if (!ok) {
                 lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, 2);
                 MsgError(rcvid, EPERM);
@@ -920,6 +1036,7 @@ int main(int argc, char **argv)
                 continue;
             }
             g_ack_gen = a->gen;
+            __atomic_store_n(&g_sup->sup_ack_gen, a->gen, __ATOMIC_RELEASE);
             MsgReply(rcvid, EOK, NULL, 0);
             continue;
         }

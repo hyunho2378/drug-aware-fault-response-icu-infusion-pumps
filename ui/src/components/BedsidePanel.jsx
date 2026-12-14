@@ -42,7 +42,7 @@ function liveChannel(s, noflowS, dismissed) {
     faultT: fault?.t, faultCode: fault?.a, faultId: fault?.id,
     tripT: trip?.t, tripMs: trip && fault ? Math.max(0, trip.t - fault.t) : null,
     recT: rec?.t, recKey: rec ? `a${rec.id}` : null,
-    reservoir: d?.plant?.reservoir, delivered: d?.plant?.delivered,
+    reservoir: d?.plant?.reservoir, delivered: d?.plant?.delivered, holdGen: d?.stat?.hold_gen ?? 0,
   };
 }
 
@@ -135,7 +135,7 @@ function Card({ c, onDetails, onDismiss, focused }) {
     stopped: 'Stopped',
   }[state];
   const tone = held || state === 'noflow' ? 'bad' : state === 'stopped' ? '' : 'good';
-  const resume = () => { api(c.live ? '/api/cmd?type=ack' : '/api/cmd?type=ack&value=1'); setConfirmed(null); };
+  const resume = () => { api(c.live ? `/api/cmd?type=ack${c.holdGen ? `&gen=${c.holdGen}` : ''}` : '/api/cmd?type=ack&value=1'); setConfirmed(null); };
   const details = () => onDetails(c);
   return (
     <section className={`bed-card is-${state} ${focused ? 'focused' : ''}`} aria-label={`${drug.name} pump`}>

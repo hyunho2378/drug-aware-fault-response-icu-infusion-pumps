@@ -94,12 +94,11 @@ static void set_motor(float m)
 }
 
 /* held by the supervisor and nobody has acknowledged since */
-static uint32_t g_shown_gen;      /* hold generation this controller has shown as an alarm */
 
 static int held_unacked(void)
 {
     if (!__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE)) return 0;
-    return __atomic_load_n(&g_shm->ack_gen, __ATOMIC_ACQUIRE) != __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&g_sup->sup_ack_gen, __ATOMIC_ACQUIRE) != __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
 }
 
 static int blocked(void)
@@ -145,13 +144,10 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
         /* acknowledges only the hold this controller already showed; a hold that starts after this point
          * has a new generation and needs its own acknowledge */
         if (held_unacked()) {
-            /* the supervisor decides; the display flag follows only after it accepted this very hold */
-            lf_ack_t a = { LF_CMD_ACK_ALARM, 0, g_shown_gen };
-            if (!g_shown_gen || g_safety_coid < 0 || MsgSend(g_safety_coid, &a, sizeof(a), NULL, 0) != 0) {
-                r->status = -EBUSY;                 /* not accepted (controller still recovering, or an older hold) */
-                break;
-            }
-            __atomic_store_n(&g_shm->ack_gen, g_shown_gen, __ATOMIC_RELEASE);
+            /* the nurse's acknowledge goes from the dashboard server to the supervisor, with the generation the
+             * nurse saw. This controller cannot acknowledge its own hold. */
+            r->status = -EBUSY;
+            break;
         }
         if (g_st->alarm != LF_ALARM_NONE) {
             g_st->alarm = LF_ALARM_NONE;
@@ -201,7 +197,6 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
 
     /* supervisor requests, read only: a hold shows as an alarm here, a rate fix reloads the order */
     if (held_unacked()) {
-        g_shown_gen = __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
         if (g_st->alarm == LF_ALARM_NONE) {
             g_st->alarm = g_sup->sup_alarm ? g_sup->sup_alarm : LF_ALARM_WATCHDOG;
             g_st->mode = LF_MODE_ALARM;
@@ -326,16 +321,19 @@ int main(void)
     if (g_pump_fd < 0) { perror("inf-ctl: open " LF_PUMP_PATH); return 1; }
 
     lf_pid_init(&g_pid, 1.0f, 8.0f, 0.0f, -FLOW_MAX_ML_H, FLOW_MAX_ML_H);
-    int warm = g_st->boots > 0;
-    if (warm && !lf_ctl_valid(g_st)) {
+    /* whether an earlier controller ran is the supervisor's record, not a counter in a block this process can write */
+    int warm = g_sup->ctl_started != 0;
+    if (warm && (g_st->boots == 0 || !lf_ctl_valid(g_st))) {
         /* the dead instance left a corrupted block: nothing in it is trusted, not even the running flag. Start
          * cold from the prescribed order, idle, with an alarm: a nurse looks at the pump and starts it again. */
         lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_st->seq, 1);
         g_st->integ = 0.0f;
         g_st->rate_set = g_sup->order_rate > 0.0f ? lf_clampf(g_sup->order_rate, 0.0f, drug_max_rate()) : 0.0f;
         g_st->bolus_left_ml = 0.0f;
-        g_st->running = 0;
-        g_st->mode = LF_MODE_ALARM;
+        /* a pressor goes on at the prescribed rate with the alarm showing; a drug that holds waits for a nurse */
+        int keep_going = lf_drugs[g_sup->drug < LF_NDRUGS ? g_sup->drug : 0].policy == LF_POL_RESUME && g_st->rate_set > 0.0f;
+        g_st->running = keep_going ? 1 : 0;
+        g_st->mode = keep_going ? LF_MODE_RUN : LF_MODE_ALARM;
         g_st->alarm = LF_ALARM_WATCHDOG;
         g_st->sched = LF_SCHED_RT;
         g_st->rate_fix_seen = __atomic_load_n(&g_sup->rate_fix_seq, __ATOMIC_ACQUIRE);
@@ -413,7 +411,8 @@ int main(void)
         {   /* the kernel names the sender: only the dashboard server and the fault injector command the controller */
             struct _client_info ci;
             if (ConnectClientInfo(info.scoid, &ci, 0) != 0 ||
-                (ci.cred.euid != LF_UID_GATEWAY && ci.cred.euid != LF_UID_CHAOS)) {
+                (ci.cred.euid != LF_UID_GATEWAY && ci.cred.euid != LF_UID_CHAOS) ||
+                (ci.cred.euid == LF_UID_GATEWAY && (rx.type == LF_CMD_CORRUPT || rx.type == LF_CMD_SCRIBBLE))) {   /* fault commands: the injector only */
                 lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CTL, EPERM, 4);
                 MsgError(rcvid, EPERM);
                 continue;

@@ -89,6 +89,21 @@ typedef struct {
 #define LF_LATCH_HOLD_ON_DEATH 0x02  /* the pump closes the valve the instant the supervisor's connection closes */
 #define LF_DCMD_OCCLUDE_NR 4    /* uint8: injected tube kink. Only inf-chaos sends it.   */
 #define LF_DCMD_REFILL_NR  5    /* uint8 (ignored): operator refill. Only inf-gateway sends it. */
+#define LF_DCMD_ORDER_NR   6    /* float: prescribed rate mL/h. Only inf-safety sends it; caps the motor while the controller is silent. */
+
+/* Controller silence. The controller writes the motor every 10 ms. After LF_MOTOR_STALE_US without a write the pump
+ * drives the motor at no more than the prescribed rate. If no healthy controller is back LF_CTL_GAP_MAX_US after
+ * the trip, the supervisor latches the valve and raises the alarm, for every drug. */
+#define LF_MOTOR_STALE_US  150000u
+#define LF_CTL_GAP_MAX_US  3000000u
+
+/* motor fraction the pump may drive: the last command while it is fresh, at most the prescribed rate once it is stale */
+static inline float lf_motor_limit(float motor, uint64_t age_us, float order_ml_h, float flow_max_ml_h)
+{
+    if (age_us <= LF_MOTOR_STALE_US) return motor;
+    float cap = (order_ml_h > 0.0f && flow_max_ml_h > 0.0f) ? order_ml_h / flow_max_ml_h : 0.0f;
+    return motor < cap ? motor : cap;
+}
 
 /* ---- messages to the controller ---------------------------------------- */
 enum { LF_CMD_SET_RATE = 1, LF_CMD_BOLUS, LF_CMD_ACK_ALARM, LF_CMD_SET_SCHED,
@@ -166,7 +181,7 @@ enum {
     LF_EV_DEADLINE, LF_EV_HOG_START, LF_EV_HOG_STOP, LF_EV_LATCH_RELEASE, LF_EV_RATE,
     LF_EV_OVERRATE, LF_EV_EPISODE_END, LF_EV_DRUG, LF_EV_SUPMODE, LF_EV_NOFLOW,
     LF_EV_POLICY_BLOCK, LF_EV_POLICY_HOLE, LF_EV_DEADMAN, LF_EV_SUP_ADOPT,
-    LF_EV_STORM, LF_EV_SHM_BAD, LF_EV_SUP_LOST
+    LF_EV_STORM, LF_EV_SHM_BAD, LF_EV_SUP_LOST, LF_EV_CTL_GAP
 };
 
 typedef struct {
@@ -268,7 +283,9 @@ typedef struct {
     volatile uint32_t storm_reset_seq; /* test harness: each suite run is an independent fault */
     volatile uint32_t shm_bad;      /* controller blocks that failed the CRC check      */
     volatile uint32_t last_fault;   /* last injected fault the injector reported (LF_FAULT_*)  */
-    uint32_t pad5;
+    volatile uint32_t ctl_started;  /* set by the supervisor at the first controller READY: later controllers must find a valid block */
+    volatile uint32_t sup_ack_gen;  /* hold generation a nurse acknowledged; written by the supervisor only */
+    uint32_t pad6;
     volatile uint64_t last_fault_us;/* CLOCK_MONOTONIC (us) of that report, kept for a restarted supervisor */
 } lf_sup_t;
 
