@@ -30,7 +30,8 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 - Shared memory carries telemetry and the ledger, published with release/acquire ordering.
 - The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2 with `slog2_register()` and `slog2f()`.
 - System Launch and Monitor (`slm`) restarts the supervisor itself. The restarted instance adopts the running processes from shared memory.
-- Controller, gateway and fault injector drop root at start with `procmgr_ability()` and `setuid()`. The pump resource manager checks every latch command with `iofunc_client_info_ext()`, so only the supervisor can move the valve; the `rogue_latch` fault proves the refusal.
+- Pump, controller, gateway and fault injector drop root at start with `procmgr_ability()` and `setuid()`. The pump resource manager checks the sender of every write command with `iofunc_client_info_ext()`: only the supervisor moves the valve, only the controller drives the motor. The dashboard server maps the telemetry block read only and asks the supervisor for every change, which checks the drug library limits. The `rogue_latch` fault proves the refusal.
+- QNX 8.0 has no adaptive partitioning, so CPU isolation comes from priorities: supervisor 58 and pump 56 above a controller that demotes itself to 9 when it starves the CPU.
 - The pump has two last lines of defence: a 45 ms dead-man if the supervisor goes silent, and hold-on-death, which shuts the valve in `close_ocb` the moment a dead supervisor's connection closes while a HOLD drug runs.
 - A repeated-fault cap turns every drug into HOLD after a 4th controller restart in 60 s, and the controller's shared state carries a CRC-32 so a corrupted block is never resumed from.
 - The dashboard is React, fed by server-sent events at 20 Hz.
@@ -64,7 +65,7 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 
 - Interviews with ICU nurses and pump firmware engineers to replace our budget targets with values from practice.
 - A 5-second glance test of the dashboard with nursing students.
-- A full secpol policy for the image, replacing the per-process uid and ability drop.
+- A secpol policy for the image on top of the per-process uid and ability drop.
 - A run on a real ARM board with a physical pump mechanism.
 - More drugs and per-patient budgets set at order entry.
 

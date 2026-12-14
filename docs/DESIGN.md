@@ -14,6 +14,7 @@ Every pump manual we read (BD Alaris, Plum 360, Baxter Spectrum IQ, Fresenius Ag
 | inf-chaos | 40 | fault injection, test suite |
 | inf-gateway | 35 | HTTP API, SSE stream, journal |
 
+- The telemetry block is read only for the dashboard server. Drug, mode and order changes go to the supervisor as messages and are checked against the drug library (maximum rate, bolus rate) before they are written. The pump checks the sender of every write command: latch from the supervisor, motor from the controller, tube kink from the fault injector, refill from the dashboard server.
 - The valve latch has one writer: inf-safety. The pump device takes one devctl per command (LATCH, MOTOR, OCCLUDE, REFILL), so the fault injector can kink the line but cannot reach the latch.
 - inf-safety re-applies the latch it wants on every tick, so a restarted pump driver cannot come back with the valve open.
 - The supervisor never writes the controller's state block while the controller runs. It raises requests (`sup_hold`, `sup_alarm`, `rate_fix_seq`) that the controller follows.
@@ -42,8 +43,8 @@ Every pump manual we read (BD Alaris, Plum 360, Baxter Spectrum IQ, Fresenius Ag
 
 ## 6. Rate cap independent of the controller
 
-- Limit: order x cap while infusing, 1.2 x bolus rate during a bolus, 1 mL/h while stopped (free flow).
-- Above the limit for 100 ms, the valve closes. Resume drugs get the order written back and reopen after 200 ms; Hold drugs stay held.
+- Limit: order x cap while infusing, 1.2 x the drug's bolus rate during a bolus, 1 mL/h while stopped (free flow).
+- Above the limit for 100 ms, the valve closes. Resume drugs get the order written back and reopen once after 200 ms; a second cap trip within 10 s, and every Hold drug, stays held until a nurse acknowledges. The cap is active in Stop mode as well.
 - A 0.6 s grace follows a deliberate change of order, so motor lag is not counted as overdose.
 
 ## 7. Comparison arms built in

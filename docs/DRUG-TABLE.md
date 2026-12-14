@@ -6,6 +6,7 @@ The supervisor scores every fault against two numbers per drug and picks the res
 - **Over budget (mL)**: how much may be delivered above the order during one fault episode, summed in 50 ms blocks.
 - **On fault**: Resume (restart the controller and keep infusing) or Hold (keep the valve latched until a nurse acknowledges).
 - **Rate cap**: measured flow above order x cap for 100 ms closes the valve.
+- **Maximum rate and bolus rate (mL/h)**: drug library limits. No order, controller command or key press goes above the maximum, and a drug with bolus 0 has no bolus. Norepinephrine 10 and 0, epinephrine 10 and 0, epoprostenol 4 and 0, insulin 6 and 0, dexmedetomidine 20 and 60.
 
 The budgets are team targets set from the sources below. Clinician interviews are planned to replace them with values from practice.
 
@@ -59,6 +60,9 @@ The budgets are team targets set from the sources below. Clinician interviews ar
   Source: ISMP Canada, [Potential for Key Bounce with Infusion Pumps](https://ismpcanada.ca/wp-content/uploads/ISMPCSB2006-06KeyBounce.pdf) (2006-09-07)
 
 ## Dexmedetomidine: 10 mL/h, gap 30.0 s, over 0.20 mL, Hold
+
+- The distribution half-life is about 6 minutes (360 s) and the terminal half-life about 2 hours, so a gap of 30 s is far inside the drug's own decay time.
+  Source: FDA, [PRECEDEX label, section 12.3](https://www.accessdata.fda.gov/drugsatfda_docs/label/2026/021038s061lbl.pdf) (2026-05-05)
 
 - A double-checked dexmedetomidine infusion programmed at 35 mL/h ran in at about 800 mL/h within 15 minutes and the patient was intubated; the pump log showed correct programming.
   Source: ISMP, [Smart infusion pump investigations after an unexplained over-infusion](https://www.ismp.org/sites/default/files/newsletter-issues/20230518.pdf) (2023-05-18)
