@@ -207,7 +207,7 @@ typedef struct {
     uint8_t  reason, pad[3];         /* LF_RS_*: why a run failed, 0 when it passed */
 } lf_result_t;
 
-enum { LF_RS_NONE = 0, LF_RS_GAP_OVER, LF_RS_OVER_OVER, LF_RS_LATCH_SLOW, LF_RS_TIMEOUT, LF_RS_TIMING_TRIP };
+enum { LF_RS_NONE = 0, LF_RS_GAP_OVER, LF_RS_OVER_OVER, LF_RS_LATCH_SLOW, LF_RS_TIMEOUT, LF_RS_TIMING_TRIP, LF_RS_POLICY_HOLE };
 
 typedef struct {
     uint32_t magic;

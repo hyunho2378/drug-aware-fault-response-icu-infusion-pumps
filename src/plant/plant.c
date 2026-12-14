@@ -152,13 +152,15 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
 
     switch (msg->i.dcmd) {
     case LF_DCMD_READ:
+        if (msg->i.nbytes < (int)sizeof(g_st)) return EINVAL;
         pthread_mutex_lock(&g_mtx);
         memcpy(data, &g_st, sizeof(g_st));
         pthread_mutex_unlock(&g_mtx);
         nbytes = sizeof(g_st);
         break;
     case LF_DCMD_MOTOR: {
-        { int u = caller_uid(ctp); if (u != LF_UID_CTL && u != 0) return deny(); }   /* only the controller drives the motor */
+        if (msg->i.nbytes < (int)sizeof(float)) return EINVAL;
+        if (caller_uid(ctp) != LF_UID_CTL) return deny();   /* only the controller drives the motor */
         float m = lf_clampf(*(float *)data, 0.0f, 1.0f);
         pthread_mutex_lock(&g_mtx);
         g_st.motor = g_st.latch ? 0.0f : m;
@@ -168,6 +170,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
     /* one field per command: the fault injector can kink the tube but has no way to touch the latch */
     case LF_DCMD_LATCH: {
         if (caller_uid(ctp) != 0) return deny();      /* only the supervisor may open or close the valve */
+        if (msg->i.nbytes < 1) return EINVAL;
         uint8_t raw = *(uint8_t *)data;
         uint8_t v = raw & LF_LATCH_CLOSE;
         pthread_mutex_lock(&g_mtx);
@@ -182,7 +185,8 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         break;
     }
     case LF_DCMD_OCCLUDE: {
-        { int u = caller_uid(ctp); if (u != LF_UID_CHAOS && u != 0) return deny(); }   /* only the fault injector kinks the tube */
+        if (msg->i.nbytes < 1) return EINVAL;
+        if (caller_uid(ctp) != LF_UID_CHAOS) return deny();   /* only the fault injector kinks the tube */
         uint8_t v = *(uint8_t *)data;
         pthread_mutex_lock(&g_mtx);
         g_st.occluded = v ? 1 : 0;
@@ -190,7 +194,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
         break;
     }
     case LF_DCMD_REFILL:
-        { int u = caller_uid(ctp); if (u != LF_UID_GATEWAY && u != 0) return deny(); }   /* operator refill, via the dashboard server */
+        if (caller_uid(ctp) != LF_UID_GATEWAY) return deny();   /* operator refill, via the dashboard server */
         pthread_mutex_lock(&g_mtx);
         g_st.reservoir_ml = RESERVOIR_ML;
         g_st.delivered_ml = 0.0;

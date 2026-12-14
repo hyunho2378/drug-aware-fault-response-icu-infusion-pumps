@@ -21,8 +21,12 @@ void lf_ledger_ep_start(lf_ledger_ctx_t *c, lf_ledger_t *L, int fault, uint64_t 
     c->ep_trip_us = 0; c->ep_resume_us = 0;
     c->ok_since_us = 0;                     /* the episode needs its own 2 s back in band */
     c->ep_free_since_us = now; c->ep_was_held = 0; c->ep_released = 0; c->ep_late_trip = 0;
+    c->ep_wd_trip = 0; c->ep_block = 0;
     c->ep_drug = (uint8_t)drug; c->ep_mode = (uint8_t)mode;
 }
+
+void lf_ledger_note_wd(lf_ledger_ctx_t *c) { c->ep_wd_trip = 1; }
+void lf_ledger_note_block(lf_ledger_ctx_t *c) { c->ep_block = 1; }
 
 void lf_ledger_mark_trip(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int drug, int mode)
 {
@@ -46,7 +50,7 @@ uint8_t lf_ledger_score(int drug, int fault, float gap_s, float over_ml, uint32_
     int ctl_fault = fault == LF_FAULT_KILL_CTL || fault == LF_FAULT_HANG_CTL || fault == LF_FAULT_KILL_SAFETY;
     if (over_ml > d->over_budget_ml) return 0;
     /* a supervisor that is back before the pump's dead-man fires never left the pump unsupervised: no trip */
-    if (ctl_fault && trip_ms > 100 && !(fault == LF_FAULT_KILL_SAFETY && trip_ms == 0xffffffffu)) return 0;
+    if (ctl_fault && trip_ms > 100) return 0;
     if (timed_out && !held) return 0;
     return 1;
 }
@@ -75,6 +79,13 @@ static void ep_end(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int timed_o
     r->resume_ms = c->ep_resume_us ? (uint32_t)((c->ep_resume_us > L->ep_start_us ? c->ep_resume_us - L->ep_start_us : 0) / 1000) : 0xffffffffu;
     r->pass = lf_ledger_score(r->drug, r->fault, r->gap_s, r->over_ml, r->trip_ms, timed_out, held);
     r->reason = lf_ledger_reason(r->drug, r->fault, r->gap_s, r->over_ml, r->trip_ms, timed_out, held, c->ep_late_trip);
+    /* a watchdog trip during a fault that is not a controller timing fault is a spurious trip (emulation timing) */
+    if (r->pass && c->ep_wd_trip && (r->fault == LF_FAULT_OCCLUDE || r->fault == LF_FAULT_BOUNCE ||
+                                     r->fault == LF_FAULT_KILL_GATEWAY || r->fault == LF_FAULT_ROGUE_LATCH)) {
+        r->pass = 0; r->reason = LF_RS_TIMING_TRIP;
+    }
+    /* the rogue latch passes only when the pump driver refused it: the policy block is the evidence */
+    if (r->pass && r->fault == LF_FAULT_ROGUE_LATCH && !c->ep_block) { r->pass = 0; r->reason = LF_RS_POLICY_HOLE; }
     L->over_ml += L->ep_over_ml;
     L->ep_active = 0;
     c->ep_trip_us = 0; c->ep_resume_us = 0;
@@ -190,7 +201,18 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
 
 int lf_trip_holds(int sup_mode, int drug)
 {
+    if (sup_mode == LF_SUP_NONE) return 0;          /* a conventional pump without supervision has no hold to keep */
     return !(sup_mode == LF_SUP_DRUG && drug_of(drug)->policy == LF_POL_RESUME);
+}
+
+int lf_ack_accept(int hold, int state, uint32_t gen, uint32_t hold_gen)
+{
+    return hold && state == 0 && gen == hold_gen;
+}
+
+float lf_bolus_rate(int drug)
+{
+    return drug_of(drug)->bolus_ml_h;
 }
 
 int lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen)

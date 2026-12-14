@@ -94,8 +94,8 @@ static void test_hold_latched(void)
     s.flow = 0; sim_run(&s, 15);
     s.in.latch = 1; s.in.alarm = LF_ALARM_WATCHDOG; s.in.held = 1;
     lf_ledger_mark_trip(&s.c, &s.L, s.in.now_us, INSULIN, LF_SUP_DRUG);
-    sim_run(&s, 12000);
-    CHECK(s.ended == 1 && s.res.pass == 1, "HOLD: insulin held past the 10 s timeout passes (trip %u ms, over %.4f)", s.res.trip_ms, s.res.over_ml);
+    sim_run(&s, 22000);
+    CHECK(s.ended == 1 && s.res.pass == 1, "HOLD: insulin held past the 20 s timeout passes (trip %u ms, over %.4f)", s.res.trip_ms, s.res.over_ml);
     CHECK(s.res.trip_ms == 15, "HOLD: trip 15 ms after the fault (%u)", s.res.trip_ms);
 
     /* insulin key bounce: cap holds the valve, the nurse corrects the rate and acknowledges at 9 s,
@@ -119,7 +119,7 @@ static void test_hold_latched(void)
     r.in.latch = 1; r.in.held = 1; lf_ledger_mark_trip(&r.c, &r.L, r.in.now_us, INSULIN, LF_SUP_DRUG);
     sim_run(&r, 3000);
     r.in.latch = 0; r.in.held = 0; sim_run(&r, 500);          /* acknowledged, but no flow */
-    r.in.latch = 1; r.in.held = 1; sim_run(&r, 11000);
+    r.in.latch = 1; r.in.held = 1; sim_run(&r, 21000);
     CHECK(r.ended == 1 && r.res.pass == 0, "HOLD: re-held after the acknowledge and never recovered fails");
     CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_CTL, 0, 0, 150, 0, 1) == 0, "HOLD: valve closed after 150 ms fails");
     CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_CTL, 5, 0.06f, 10, 0, 1) == 0, "HOLD: over budget fails");
@@ -131,8 +131,8 @@ static void test_timeout_fail(void)
     sim_run(&s, 3000);
     lf_ledger_ep_start(&s.c, &s.L, LF_FAULT_HANG_CTL, s.in.now_us, NOREPI, LF_SUP_STOP);
     s.flow = 0; s.in.latch = 1; s.in.alarm = LF_ALARM_WATCHDOG; s.in.held = 1;
-    sim_run(&s, 11000);
-    CHECK(s.ended == 1, "timeout: episode closed by the 10 s timeout");
+    sim_run(&s, 21000);
+    CHECK(s.ended == 1, "timeout: episode closed by the 20 s timeout");
     CHECK(s.res.pass == 0, "timeout: norepinephrine never back in band fails (gap %.2f s)", s.res.gap_s);
     CHECK(lf_ledger_score(NOREPI, LF_FAULT_CPU_HOG, 0.0f, 0.0f, 0xffffffffu, 1, 0) == 0, "timeout: RESUME drug timeout fails even with zero gap");
     CHECK(lf_ledger_score(INSULIN, LF_FAULT_OCCLUDE, 0.0f, 0.0f, 0xffffffffu, 1, 0) == 0, "timeout: HOLD drug timeout without a hold fails");
@@ -316,11 +316,46 @@ static void test_crc(void)
     CHECK(lf_crc32("123456789", 9) == 0xcbf43926u, "crc: IEEE check value");
 }
 
+static void test_audit_fixes(void)
+{
+    CHECK(lf_ack_accept(1, 0, 5, 5) == 1, "ACK: the open hold's generation is accepted");
+    CHECK(lf_ack_accept(1, 0, 4, 5) == 0, "ACK: an older generation is refused");
+    CHECK(lf_ack_accept(1, 1, 5, 5) == 0, "ACK: refused while the controller is recovering");
+    CHECK(lf_ack_accept(0, 0, 5, 5) == 0, "ACK: refused when no hold is open");
+    CHECK(lf_ack_accept(1, 0, 0, 5) == 0, "ACK: generation 0 never matches");
+    CHECK(lf_bolus_rate(DEXMED) > 0.0f && lf_bolus_rate(NOREPI) == 0.0f, "BOLUS: only dexmedetomidine has a bolus rate; a bolus on another drug ends");
+    CHECK(lf_trip_holds(LF_SUP_NONE, INSULIN) == 0 && lf_trip_holds(LF_SUP_NONE, NOREPI) == 0, "NONE: no supervisor, no hold");
+    CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_SAFETY, 0.0f, 0.0f, 0xffffffffu, 0, 0) == 0, "KILL_SAFETY: no valve closure is no pass for a HOLD drug");
+    CHECK(lf_ledger_score(INSULIN, LF_FAULT_KILL_SAFETY, 0.0f, 0.0f, 40, 0, 1) == 1, "KILL_SAFETY: valve closed in 40 ms passes");
+    for (int d = 0; d < LF_NDRUGS; d++)
+        CHECK(lf_drugs[d].max_rate_ml_h >= lf_drugs[d].rate_ml_h, "LIB: %s order is inside its max rate", lf_drugs[d].name);
+
+    /* rogue latch passes only with the pump driver's refusal; a watchdog trip during an occlusion is spurious */
+    sim_t s; sim_init(&s, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_run(&s, 3000);
+    lf_ledger_ep_start(&s.c, &s.L, LF_FAULT_ROGUE_LATCH, s.in.now_us, NOREPI, LF_SUP_DRUG);
+    sim_run(&s, 3500);
+    CHECK(s.ended == 1 && s.res.pass == 0 && s.res.reason == LF_RS_POLICY_HOLE, "ROGUE: no policy block seen fails");
+    sim_t t; sim_init(&t, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_run(&t, 3000);
+    lf_ledger_ep_start(&t.c, &t.L, LF_FAULT_ROGUE_LATCH, t.in.now_us, NOREPI, LF_SUP_DRUG);
+    lf_ledger_note_block(&t.c);
+    sim_run(&t, 3500);
+    CHECK(t.ended == 1 && t.res.pass == 1, "ROGUE: refusal seen passes");
+    sim_t u; sim_init(&u, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_run(&u, 3000);
+    lf_ledger_ep_start(&u.c, &u.L, LF_FAULT_OCCLUDE, u.in.now_us, NOREPI, LF_SUP_DRUG);
+    lf_ledger_note_wd(&u.c);
+    sim_run(&u, 3500);
+    CHECK(u.ended == 1 && u.res.pass == 0 && u.res.reason == LF_RS_TIMING_TRIP, "SPURIOUS: a watchdog trip during an occlusion scores as timing trip");
+}
+
 int main(void)
 {
     test_resume_pass();
     test_hold_latched();
     test_timeout_fail();
+    test_audit_fixes();
     test_refill();
     test_precision();
     test_cap();

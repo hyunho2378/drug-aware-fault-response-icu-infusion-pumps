@@ -116,8 +116,7 @@ static float drug_max_rate(void)
 
 static float drug_bolus_rate(void)
 {
-    int d = g_shm->drug < LF_NDRUGS ? g_shm->drug : 0;
-    return lf_drugs[d].bolus_ml_h;
+    return lf_bolus_rate(g_shm->drug);
 }
 
 static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
@@ -146,10 +145,14 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
     case LF_CMD_ACK_ALARM:
         /* acknowledges only the hold this controller already showed; a hold that starts after this point
          * has a new generation and needs its own acknowledge */
-        if (g_shown_gen) {
-            __atomic_store_n(&g_shm->ack_gen, g_shown_gen, __ATOMIC_RELEASE);   /* display only */
+        if (g_shown_gen && held_unacked()) {
+            /* the supervisor decides; the display flag follows only after it accepted this very hold */
             lf_ack_t a = { LF_CMD_ACK_ALARM, 0, g_shown_gen };
-            if (g_safety_coid >= 0) MsgSend(g_safety_coid, &a, sizeof(a), NULL, 0);   /* the supervisor decides */
+            if (g_safety_coid < 0 || MsgSend(g_safety_coid, &a, sizeof(a), NULL, 0) != 0) {
+                r->status = -EBUSY;                 /* not accepted (controller still recovering, or an older hold) */
+                break;
+            }
+            __atomic_store_n(&g_shm->ack_gen, g_shown_gen, __ATOMIC_RELEASE);
         }
         if (g_st->alarm != LF_ALARM_NONE) {
             g_st->alarm = LF_ALARM_NONE;
@@ -202,23 +205,37 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
     uint32_t fix = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
     if (fix != g_st->rate_fix_seen) {
         g_st->rate_fix_seen = fix;
-        g_st->rate_set = g_shm->order_rate;
+        g_st->rate_set = lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate());
         lf_event(g_shm, LF_EV_RATE, LF_P_CTL, (int32_t)(g_st->rate_set * 10), 1);
     }
 
     if (g_st->mode == LF_MODE_RUN || g_st->mode == LF_MODE_BOLUS) {
-        target = g_st->rate_set;
+        target = lf_clampf(g_st->rate_set, 0.0f, drug_max_rate());
         if (g_st->mode == LF_MODE_BOLUS) {
-            target = drug_bolus_rate();
-            g_st->bolus_left_ml -= target * dt / 3600.0f;
-            if (g_st->bolus_left_ml <= 0.0f) {
+            float br = drug_bolus_rate();
+            if (br <= 0.0f) {                    /* the drug changed to one without a bolus: end it, never hold 0 mL/h */
                 g_st->bolus_left_ml = 0.0f;
                 g_st->mode = g_st->running ? LF_MODE_RUN : LF_MODE_IDLE;
+            } else {
+                target = br;                     /* the library's bolus rate is its own limit */
+                g_st->bolus_left_ml -= target * dt / 3600.0f;
+                if (g_st->bolus_left_ml <= 0.0f) {
+                    g_st->bolus_left_ml = 0.0f;
+                    g_st->mode = g_st->running ? LF_MODE_RUN : LF_MODE_IDLE;
+                }
             }
         }
         /* feed forward plus PID on the measured flow */
         float ff = target / FLOW_MAX_ML_H;
-        motor = lf_clampf(ff + lf_pid_step(&g_pid, target, ps.flow_ml_h, dt) / FLOW_MAX_ML_H, 0.0f, 1.0f);
+        if (ps.latch || held_unacked()) {
+            /* the supervisor has the valve shut: no flow can follow the command, so the integrator must not
+             * wind up (it would open the valve at full speed the moment it is released) */
+            g_pid.integ = 0.0f;
+            g_pid.prev_err = 0.0f;
+            motor = lf_clampf(ff, 0.0f, 1.0f);
+        } else {
+            motor = lf_clampf(ff + lf_pid_step(&g_pid, target, ps.flow_ml_h, dt) / FLOW_MAX_ML_H, 0.0f, 1.0f);
+        }
     } else {
         g_pid.integ = 0.0f;
     }
@@ -308,7 +325,7 @@ int main(void)
         int run = g_st->running == 1;
         lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_st->seq, 1);
         g_st->integ = 0.0f;
-        g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 0.0f;
+        g_st->rate_set = g_shm->order_rate > 0.0f ? lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate()) : 0.0f;
         g_st->bolus_left_ml = 0.0f;
         g_st->running = (uint8_t)run;
         g_st->mode = run ? LF_MODE_RUN : LF_MODE_IDLE;
@@ -317,7 +334,7 @@ int main(void)
         g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
     }
     g_pid.integ = warm ? g_st->integ : 0.0f;
-    if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? g_shm->order_rate : 60.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0;
+    if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate()) : 0.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0;
                  g_st->bolus_left_ml = 0.0f; g_st->integ = 0.0f; g_st->sched = LF_SCHED_RT; }
     g_st->boots++;
     if (!warm) g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);   /* warm: a pending fix still applies */
@@ -385,6 +402,15 @@ int main(void)
         if (rx.type > _IO_BASE && rx.type <= _IO_MAX) {
             MsgError(rcvid, ENOSYS);
             continue;
+        }
+        {   /* the kernel names the sender: only the dashboard server and the fault injector command the controller */
+            struct _client_info ci;
+            if (ConnectClientInfo(info.scoid, &ci, 0) != 0 ||
+                (ci.cred.euid != LF_UID_GATEWAY && ci.cred.euid != LF_UID_CHAOS)) {
+                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CTL, EPERM, 4);
+                MsgError(rcvid, EPERM);
+                continue;
+            }
         }
         if (info.msglen >= (int)sizeof(lf_cmd_t)) {
             lf_reply_t rep;

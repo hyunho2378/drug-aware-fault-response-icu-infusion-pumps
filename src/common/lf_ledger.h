@@ -14,7 +14,7 @@
 #define LF_LG_GRACE_US     600000u     /* cap is not judged while the motor settles       */
 #define LF_LG_OK_US        2000000u    /* 2 s back in band ends an episode                */
 #define LF_LG_MIN_AGE_US   500000u
-#define LF_LG_TIMEOUT_US   10000000u   /* no recovery 10 s after the fault, or 10 s after a hold was released */
+#define LF_LG_TIMEOUT_US   20000000u   /* no recovery 20 s after the fault, or 20 s after a hold was released (longer than the 9 s bounce wait) */
 
 typedef struct {
     double   win_v[LF_LG_WIN];
@@ -38,6 +38,8 @@ typedef struct {
     int      ep_was_held, ep_released;
     int      ep_late_trip;              /* a trip after the nurse released the hold: an emulation timing trip */
     uint8_t  ep_drug, ep_mode;
+    int      ep_wd_trip;               /* the watchdog or dead-man fired during this episode */
+    int      ep_block;                 /* the pump driver refused the rogue latch (policy block seen) */
     float    rate_now, rate_slow, rate_at_cap;
 } lf_ledger_ctx_t;
 
@@ -54,6 +56,9 @@ enum { LF_LG_NOFLOW = 1, LF_LG_OVERRATE = 2, LF_LG_EPEND = 4 };
 
 void    lf_ledger_init(lf_ledger_ctx_t *c);
 void    lf_ledger_ep_start(lf_ledger_ctx_t *c, lf_ledger_t *L, int fault, uint64_t now, int drug, int mode);
+/* the watchdog, the dead-man or a controller death fired: a fault that is not a timing fault must not cause one */
+void    lf_ledger_note_wd(lf_ledger_ctx_t *c);
+void    lf_ledger_note_block(lf_ledger_ctx_t *c);
 void    lf_ledger_mark_trip(lf_ledger_ctx_t *c, lf_ledger_t *L, uint64_t now, int drug, int mode);
 /* one tick; returns LF_LG_* flags. When LF_LG_EPEND is set *res holds the scored episode. */
 int     lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in, lf_result_t *res, uint64_t boot_us);
@@ -67,6 +72,10 @@ uint8_t lf_ledger_reason(int drug, int fault, float gap_s, float over_ml, uint32
  * hold_may_release: may a held valve open now? Only after the controller is healthy again and the
  * nurse acknowledged this very hold (ack_gen == hold_gen). */
 int     lf_trip_holds(int sup_mode, int drug);
+/* ack_accept: the supervisor takes an acknowledge only for the hold that is open now (gen == hold_gen) and only
+ * while the controller is healthy (state 0). bolus_rate: rate of a running bolus, 0 when the drug has none. */
+int     lf_ack_accept(int hold, int state, uint32_t gen, uint32_t hold_gen);
+float   lf_bolus_rate(int drug);
 int     lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen);
 
 /* Repeated-fault cap. Automatic resumption is only safe while faults are rare: more than

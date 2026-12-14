@@ -372,8 +372,8 @@ static const char *fault_name(int f)
 
 static const char *reason_name(int r)
 {
-    static const char *n[] = { "", "gap_over", "over_over", "latch_slow", "timeout", "timing_trip" };
-    return r >= 0 && r < 6 ? n[r] : "other";
+    static const char *n[] = { "", "gap_over", "over_over", "latch_slow", "timeout", "timing_trip", "policy_hole" };
+    return r >= 0 && r < 7 ? n[r] : "other";
 }
 
 static void *journal_thread(void *arg)
@@ -540,6 +540,8 @@ int main(int argc, char **argv)
     mkdir(JOURNAL_DIR, 0755);
     (void)chown(JOURNAL_DIR, LF_UID_GATEWAY, LF_UID_GATEWAY);       /* still root here: hand the journal over */
     (void)chown(JOURNAL, LF_UID_GATEWAY, LF_UID_GATEWAY);
+    /* leave root before any thread or socket exists: the dashboard server cannot reach the valve latch (port 8080 needs no root) */
+    if (lf_drop_to(LF_UID_GATEWAY, 0) != 0) return 1;
     {
         pthread_attr_t ja;
         pthread_attr_init(&ja);
@@ -560,7 +562,6 @@ int main(int argc, char **argv)
         usleep(200000);
     }
     listen(ls, 16);
-    if (lf_drop_to(LF_UID_GATEWAY, 0) != 0) return 1;   /* the dashboard server is not root and cannot reach the valve latch */
     printf("inf-gateway: http://0.0.0.0:%d  ui root %s\n", PORT, g_root);
     fflush(stdout);
 

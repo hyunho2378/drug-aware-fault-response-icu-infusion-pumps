@@ -228,6 +228,7 @@ static void hold_start(int alarm)
 {
     g_shm->sup_alarm = (uint8_t)alarm;
     g_hold = 1;
+    g_ack_gen = 0;                                                   /* an acknowledge of an older hold is void */
     g_hold_gen++;                                                    /* a new hold needs its own acknowledge */
     if (g_hold_gen == 0) g_hold_gen = 1;                             /* 0 is what a fresh instance's ack counter holds */
     __atomic_store_n(&g_shm->sup_hold_gen, g_hold_gen, __ATOMIC_RELEASE);
@@ -260,6 +261,7 @@ static void ledger_tick(uint64_t now)
         /* this supervisor was silent (frozen or starved) long enough for the pump to shut the valve itself.
          * Treat it like a controller trip: HOLD drugs stay shut for a nurse, RESUME drugs reopen now. */
         g_deadman_seen = st.deadman_count;
+        lf_ledger_note_wd(&g_lg);
         lf_event(g_shm, LF_EV_DEADMAN, LF_P_PLANT, (int32_t)st.deadman_gap_us, (int32_t)st.deadman_count);
         lf_ledger_mark_trip(&g_lg, &g_shm->ledger, st.deadman_us, g_shm->drug, g_shm->sup_mode);
         if (!resume_allowed()) { g_latch_want = 1; hold_start(LF_ALARM_WATCHDOG); }   /* always a new generation */
@@ -322,6 +324,7 @@ static void ledger_tick(uint64_t now)
     /* operator hold: open the valve only after an acknowledge that came after the hold started */
     if (lf_hold_may_release(g_hold, g_state != 0, g_ack_gen, g_hold_gen)) {
         g_hold = 0;                                  /* cleared before the valve opens: a restart in between keeps it shut */
+        g_ack_gen = 0;
         __atomic_store_n(&g_shm->sup_hold, 0, __ATOMIC_RELEASE);
         if (g_storm.active) { lf_storm_clear(&g_storm); g_shm->storm = 0; }   /* the nurse has seen the pattern */
         if (pump_latch(0) == 0) {
@@ -343,6 +346,8 @@ static void scan_events(uint64_t now)
         }
         if (e->code == LF_EV_FAULT && e->a != LF_FAULT_CLEAR && e->a != LF_FAULT_SUITE)
             lf_ledger_ep_start(&g_lg, &g_shm->ledger, e->a, now, g_shm->drug, g_shm->sup_mode);
+        else if (e->code == LF_EV_POLICY_BLOCK && e->src == LF_P_CHAOS && e->b == 1)
+            lf_ledger_note_block(&g_lg);
     }
 }
 
@@ -357,6 +362,7 @@ static void trip(const char *why, int ctl_dead)
     g_trip_start_us = g_last_hb_us ? g_last_hb_us : t;
     g_state = 1;
     g_hb_clean = 0;
+    lf_ledger_note_wd(&g_lg);
     lf_event(g_shm, LF_EV_TRIP, LF_P_SAFETY, (int32_t)to_safe, ctl_dead);
     logf_("TRIP (%s): valve %s %u us after last good heartbeat", why, latched ? "closed" : "NOT CONFIRMED", to_safe);
 
@@ -404,6 +410,7 @@ static void child_died(int i, pid_t pid, int code)
             trip("controller process died", 1);
         else {
             g_hb_clean = 0; g_ready_seen = 0;
+            if (g_hold) hold_start(g_shm->sup_alarm ? g_shm->sup_alarm : LF_ALARM_WATCHDOG);   /* new generation */
             start_child(&g_children[i]);          /* died again while recovering: valve stays latched */
         }
     } else {
@@ -452,6 +459,11 @@ static void adopt(void)
     g_hold = g_shm->sup_hold != 0;
     g_hold_gen = g_shm->sup_hold_gen;
     g_ack_gen = 0;
+    if (g_hold) {                          /* a new instance is a new hold: an acknowledge shown earlier is void */
+        g_hold_gen++;
+        if (g_hold_gen == 0) g_hold_gen = 1;
+        __atomic_store_n(&g_shm->sup_hold_gen, g_hold_gen, __ATOMIC_RELEASE);
+    }
 
     lf_plant_state_t st;
     memset(&st, 0, sizeof(st));
@@ -734,6 +746,12 @@ int main(int argc, char **argv)
                 continue;
             }
             const lf_ack_t *a = (const lf_ack_t *)rx.raw;
+            /* only the acknowledge of the hold that is open now, and only while the controller is healthy */
+            if (!lf_ack_accept(g_hold, g_state, a->gen, g_hold_gen)) {
+                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EBUSY, 2);
+                MsgError(rcvid, EBUSY);
+                continue;
+            }
             g_ack_gen = a->gen;
             MsgReply(rcvid, EOK, NULL, 0);
             continue;

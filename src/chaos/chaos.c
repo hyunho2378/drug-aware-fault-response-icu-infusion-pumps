@@ -126,12 +126,23 @@ static int wait_episode(uint64_t head0, int max_ms)
     return -1;
 }
 
+static int latched_now(void)
+{
+    uint64_t h = g_shm->sample_head;
+    return h ? g_shm->samples[(h - 1) % LF_RING].latch != 0 : 0;
+}
+
 static void baseline(void)
 {
     g_shm->storm_reset_seq++;          /* each run is an independent fault: the repeated-fault cap starts over */
     ctl_cmd(LF_CMD_ACK_ALARM, 0);
     ctl_cmd(LF_CMD_SET_RATE, g_shm->order_rate);
     ctl_cmd(LF_CMD_START, 0);
+    /* every run starts from the same state: no hold open and the valve open, whatever mode is running */
+    for (int w = 0; w < 400 && (g_shm->sup_hold || latched_now()); w++) {
+        if (w % 20 == 19) { ctl_cmd(LF_CMD_ACK_ALARM, 0); ctl_cmd(LF_CMD_START, 0); }
+        usleep(50000);
+    }
 }
 
 /* The repeatable experiment: every fault N times for the current drug and supervisor mode. It runs here,
@@ -159,7 +170,8 @@ static void *suite(void *arg)
             apply(&f);
             if (f.type == LF_FAULT_OCCLUDE || f.type == LF_FAULT_BOUNCE || f.type == LF_FAULT_HANG_CTL) {
                 /* a wrong rate entry is not seen at the bedside for a while: leave it 9 s, a kink or a freeze 3 s */
-                usleep(f.type == LF_FAULT_BOUNCE ? 9000000 : 3000000);
+                /* a mode that raises the alarm gets the same 3 s scripted response as a kink; with no alarm (mode None) the wrong rate stays 9 s */
+                usleep(f.type == LF_FAULT_BOUNCE && g_shm->sup_mode == LF_SUP_NONE ? 9000000 : 3000000);
                 if (f.type == LF_FAULT_OCCLUDE) { set_occlusion(0); usleep(1000000); }   /* nurse frees the line, pressure falls */
                 if (f.type == LF_FAULT_BOUNCE) ctl_cmd(LF_CMD_SET_RATE, g_shm->order_rate); /* nurse re-enters the rate */
                 if (f.type == LF_FAULT_HANG_CTL) {                                        /* unsupervised: nobody wakes it */
@@ -171,7 +183,7 @@ static void *suite(void *arg)
             }
             ctl_cmd(LF_CMD_ACK_ALARM, 0);                                                /* nurse acknowledges */
             ctl_cmd(LF_CMD_START, 0);
-            wait_episode(h0, 15000);
+            wait_episode(h0, 30000);
             g_shm->suite_done++;
         }
     }
@@ -272,6 +284,14 @@ int main(void)
         if (rcvid == 0) { if (rx.p.code == _PULSE_CODE_DISCONNECT) ConnectDetach(rx.p.scoid); continue; }
         if (rx.type == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
         if (rx.type > _IO_BASE && rx.type <= _IO_MAX) { MsgError(rcvid, ENOSYS); continue; }
+        {   /* only the dashboard server may ask for a fault */
+            struct _client_info ci;
+            if (ConnectClientInfo(info.scoid, &ci, 0) != 0 || ci.cred.euid != LF_UID_GATEWAY) {
+                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CHAOS, EPERM, 5);
+                MsgError(rcvid, EPERM);
+                continue;
+            }
+        }
         if (info.msglen >= (int)sizeof(lf_fault_t)) {
             int32_t r = apply(&rx.f);
             MsgReply(rcvid, EOK, &r, sizeof(r));
