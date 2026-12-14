@@ -125,7 +125,7 @@ node dev/mock-target.mjs        # optional mock target on :8090 when no QNX imag
 | `GET` or `POST /api/cmd?type=drug&value=0..4` | select drug (sets its default order) |
 | `GET` or `POST /api/cmd?type=supmode&value=0..2` | supervisor: none, stop (conventional pump), drug-aware |
 | `GET` or `POST /api/cmd?type=start\|stop\|rate\|bolus\|ack\|refill` | operator commands |
-| `POST /api/fault?type=kill_ctl\|hang_ctl\|cpu_hog\|kill_gateway\|occlude\|bounce\|kill_safety\|rogue_latch\|corrupt_state\|clear` | inject one fault |
+| `GET` or `POST /api/fault?type=kill_ctl\|hang_ctl\|cpu_hog\|kill_gateway\|occlude\|bounce\|kill_safety\|rogue_latch\|corrupt_state\|clear` | inject one fault |
 | `GET` or `POST /api/suite?runs=N`, `GET /api/suite` | run every fault N times for the current drug and mode |
 | `GET /api/report`, `GET /api/report.csv` | every scored episode |
 
