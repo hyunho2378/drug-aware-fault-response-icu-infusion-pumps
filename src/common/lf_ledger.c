@@ -156,14 +156,17 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
 
     /* independent rate cap: the order, not the controller command, is the reference. It runs in Stop mode as well:
      * pumps with a drug library already limit the rate, so the comparison does not leave it out of the baseline. */
+    float limit = intended ? (in->bolus ? bolus_rate * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
     if (intended != c->last_intended || in->bolus != c->last_bolus || order != c->last_order) {
-        /* motor lag after a legitimate change. The inputs come partly from the controller's own state, so the
-         * grace cannot be renewed more than 4 times in 10 s: toggling the run flag does not switch the cap off. */
+        /* motor lag after a change that lowers the limit (a stop, a lower order, the end of a bolus). A change that
+         * raises it needs no grace: the flow follows the new limit from below. The inputs come partly from the
+         * controller's own state, so the grace renews at most 4 times in 10 s: toggling the run flag does not
+         * switch the cap off. */
         if (now - c->grace_win_us >= 10000000ull) { c->grace_win_us = now; c->grace_n = 0; }
-        if (c->grace_n < 4) { c->grace_until_us = now + LF_LG_GRACE_US; c->grace_n++; }
+        if (limit < c->last_limit * 0.999f && c->grace_n < 4) { c->grace_until_us = now + LF_LG_GRACE_US; c->grace_n++; }
         c->last_intended = intended; c->last_bolus = in->bolus; c->last_order = order;
     }
-    float limit = intended ? (in->bolus ? bolus_rate * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
+    c->last_limit = limit;
     if (in->sup_mode != LF_SUP_NONE && !in->latch && now >= c->grace_until_us && rate > limit) {
         if (!c->over_since_us) c->over_since_us = now;
         c->under_n = 0;

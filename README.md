@@ -39,7 +39,8 @@ flowchart LR
     CTL["inf-ctl<br/>prio 50 FIFO<br/>100 Hz PID"]
     CHA["inf-chaos<br/>prio 40<br/>fault injector, test suite"]
     GW["inf-gateway<br/>prio 35<br/>HTTP :8080, SSE 20 Hz"]
-    SHM[("/infusion_telem<br/>shared memory")]
+    SUP[("/infusion_sup<br/>supervisor block<br/>root writes")]
+    SHM[("/infusion_telem<br/>controller block<br/>inf-ctl writes")]
   end
   CTL -- "heartbeat pulse, own prio; channel fixed at 58" --> SAF
   CTL -- "devctl MOTOR / READ" --> PLA
@@ -49,11 +50,17 @@ flowchart LR
   GW -- "MsgSend infusion/chaos" --> CHA
   SAF -. "spawn, waitpid, restart" .-> CTL
   CTL --> SHM
+  SAF --> SUP
   SAF --> SHM
-  SHM --> GW
+  SUP -. "read only" .-> CTL
+  SUP -. "read only" .-> CHA
+  SUP -. "read only" .-> GW
+  SHM -. "read only" .-> GW
+  GW -- "MsgSend: drug, mode, rate" --> SAF
+  CHA -- "MsgSend: events, suite" --> SAF
 ```
 
-- inf-safety starts every other process with `spawn()` and restarts any that dies.
+- inf-safety starts every other process with `spawn()` and restarts any that dies. After boot, `spawn()` and the wait for a killed process run in a helper thread at priority 54, below the supervisor (58) and the pump model (56); the 5 ms supervisor loop only sets a request and a pulse brings back the result, so the loop never blocks on process creation.
 - Channels of inf-safety, inf-plant and inf-chaos are created with `_NTO_CHF_FIXED_PRIORITY`, so a starved client cannot drag the server's priority down. The controller channel keeps priority inheritance, which the demoted-controller experiment relies on.
 - The pump device takes one devctl per command. Only inf-safety sends LATCH, and the fault injector has no command that reaches the valve.
 
@@ -67,24 +74,25 @@ flowchart LR
 | Resource manager `/dev/infusion/pump` with custom devctl codes | [`src/plant/plant.c`](src/plant/plant.c) |
 | Priority-driven scheduling, SCHED_FIFO and SCHED_RR (demotion test) | [`src/common/lf_util.c`](src/common/lf_util.c), [`src/ctl/ctl.c`](src/ctl/ctl.c) |
 | POSIX shared memory with release/acquire publication | [`src/common/lf_util.c`](src/common/lf_util.c), [`src/common/lf_common.h`](src/common/lf_common.h) |
-| `spawn()` and `waitpid()` supervision | [`src/safety/safety.c`](src/safety/safety.c) |
+| `spawn()` and `waitpid()` supervision in a helper thread, `sem_post` hand-over, `ConnectClientInfo()` on pulse senders | [`src/safety/safety.c`](src/safety/safety.c) |
 | slog2 logging (`slog2_register()`, `slog2f()`) into a memory buffer, so logging never delays the heartbeat | [`src/safety/safety.c`](src/safety/safety.c) |
 
 ## Platform hardening
 
 Only the supervisor may close or open the valve, and the supervisor itself is restarted by the platform.
 
-- One writer per actuator. `inf-plant`, `inf-ctl`, `inf-gateway` and `inf-chaos` drop root at start and run as uid 2000, 2010, 2020 and 2030 (`lf_drop_to()` in `src/common/lf_util.c`). Each calls `procmgr_ability()` to deny the signal and connection abilities it does not need (the controller keeps the pulse connection, the fault injector keeps the signal), sets its groups (`setgroups(0, NULL)`, or the `telem` group for the controller and the fault injector), calls `setgid()` and `setuid()`, and then denies and locks `SETUID` and `SPAWN_SETUID`. The dashboard server drops root before it creates any thread or socket; it binds port 8080, which needs no root.
+- One writer per actuator. `inf-plant`, `inf-ctl`, `inf-gateway` and `inf-chaos` drop root at start and run as uid 2000, 2010, 2020 and 2030 (`lf_drop_to()` in `src/common/lf_util.c`). Each calls `procmgr_ability()` to deny the signal and connection abilities it does not need (the controller keeps the pulse connection, the fault injector keeps the signal), clears its supplementary groups (`setgroups(0, NULL)`), calls `setgid()` and `setuid()`, and then denies and locks `SETUID` and `SPAWN_SETUID`. The dashboard server drops root before it creates any thread or socket; it binds port 8080, which needs no root.
 - The pump resource manager checks the sender of every write devctl with `iofunc_client_info_ext()` (`src/plant/plant.c`): the latch only from the supervisor (euid 0), the motor only from `inf-ctl`, the tube kink only from `inf-chaos`, the refill only from `inf-gateway`, with no root exception on the last three. Write commands with a short buffer get `EINVAL`. The controller's message channel accepts only the dashboard server and the fault injector, and the fault injector's channel only the dashboard server. Any other sender gets `EPERM`, and reading the pump state is open to every user. The `rogue_latch` fault tries exactly this from the fault injector and is logged as "Blocked by policy".
-- The telemetry block `/infusion_telem` is owned by root with group `telem` and mode 0664. The controller and the fault injector carry that group and map it read and write (the controller for its own state and the sample ring, the fault injector for its suite counters); the dashboard server does not and maps it read only. Every operator change of drug, supervisor mode and order reaches the supervisor as a QNX message (`lf_gw_msg_t`), which checks the sender's user id and the maximum rate of the drug library before it writes. The bolus command goes to the controller, which refuses a bolus for a drug whose library bolus rate is 0 and runs the bolus at the library rate. The supervisor reads the drug, the mode and the order from this block, so a compromised controller or fault injector could change them; the supervisor's hold decision and the pump's latch do not live there.
+- Two shared-memory blocks with one writer each. `/infusion_sup` (root:root, mode 0644) holds what the supervisor decides: drug, supervisor mode, order, process table, hold and its generation, repeated-fault cap, dose ledger, results and the suite counters. Only `inf-safety` maps it read and write; every other process maps it read only. `/infusion_telem` (owner `inf-ctl`, mode 0644) holds the controller's samples, event ring, state block and deadline counters; `inf-ctl` and the supervisor (root) write it, the dashboard server and the fault injector map it read only. Nothing is group-writable and the `telem` group is gone. Changes go to the supervisor as QNX messages (`lf_gw_msg_t`). It checks the sender's user id with `ConnectClientInfo()`: drug, mode, order, journal position and counter reset only from `inf-gateway` (2020) and checked against the drug library; event reports, repeated-fault reset and suite progress only from `inf-chaos` (2030, event codes limited to fault, hog and policy entries); the acknowledge only from `inf-ctl` (2010). Heartbeat and READY pulses on the supervisor's channel must come from uid 2010, the helper's wake-up pulse and the timer tick from the supervisor's own process (checked with the sender's pid); anything else is dropped and logged as a policy block. A fault episode opens from the fault injector's message, not from the event ring, and the supervisor keeps the last reported fault in its own block for a restarted instance. The controller shows its priority in an event and the supervisor writes the process table. A restarted supervisor adopts the running processes from the supervisor block alone; a damaged controller block is rebuilt and counted, and it never decides whether to adopt. The rate cap's grace (motor lag after a change that lowers the limit; the controller's run flag is one of its inputs) renews at most 4 times in 10 s, so toggling the flag cannot switch the cap off. The supervisor also ignores a tick that comes less than 3 ms after the last one. The bolus command goes to the controller, which refuses a bolus for a drug whose library bolus rate is 0 and runs the bolus at the library rate.
+- Every call that changes the pump (`/api/cmd`, `/api/fault`, `/api/suite?runs=`) must be a POST, and the dashboard server sends no CORS header and refuses a POST whose `Origin` header names another host: a link, an image tag or a form on another web page cannot trigger it. The pump driver rejects combined messages. The dashboard server hands its journal directory and file to its own user through descriptors opened with `O_NOFOLLOW`, so a planted link at the directory or the file cannot make root change another file's owner.
 - The drug library limits apply to every rate path: dashboard, controller command, order reload, cold start and key bounce (the controller clamps the target every cycle). Norepinephrine tops out at 10 mL/h and has no bolus; Dexmedetomidine accepts a 60 mL/h bolus, its own library rate. A bolus ends at once when the drug changes to one without a bolus.
 - The independent rate cap runs in Stop mode too, so the comparison with Drug-aware mode does not leave a drug library limit out of the baseline.
 - CPU isolation relies on priorities. QNX 8.0 has no adaptive partitioning, so the supervisor (58 FIFO) and the pump model (56 FIFO) sit above the controller. The CPU-starvation fault runs busy threads below the controller, and the `sched` command moves the controller to priority 9 so the same threads starve it; the demoted-controller experiment shows the supervisor and the pump stay on time.
-- Operator acknowledges travel dashboard server, then controller (which checks the sender), then supervisor as a QNX message (`lf_ack_t`). The supervisor accepts it only from the controller's uid (2010), only while a hold is open and the controller is healthy, and only with the generation of that hold. A hold that restarts (the controller dies again while recovering, or a restarted supervisor adopts it) gets a new generation, so an older acknowledge is void. The controller sets its display flag and clears its alarm only after the supervisor accepted. The controller's PID integrator stays at zero while the valve is latched, so a released valve does not open at full speed.
+- Operator acknowledges travel dashboard server, then controller (which checks the sender), then supervisor as a QNX message (`lf_ack_t`). The supervisor accepts it only from the controller's uid (2010), only while a hold is open and the controller is healthy, and only with the generation of that hold. Every new trip during an open hold (controller death, dead-man, lost pump connection, adoption by a restarted supervisor) gets a new generation, also for a drug that would otherwise resume, and generation 0 is never accepted, so an older acknowledge is void (host tests `GEN:` in `tests/host/test_ledger.c`). The controller sets its display flag and clears its alarm only after the supervisor accepted. The controller's PID integrator stays at zero while the valve is latched, so a released valve does not open at full speed.
 - System Launch and Monitor (`slm`, priority 57, `scripts/target/slm.xml`) restarts `inf-safety` if it dies. The restarted supervisor rebuilds its state from shared memory. When the valve is shut (a hold, or the pump's dead-man or hold-on-death closed it) it keeps the valve shut until the controller is READY plus 5 clean heartbeats; a Resume drug whose valve never closed keeps infusing and the 35 ms watchdog applies again at once.
 - Hold-on-death in the pump: every latch command also carries a flag that says whether the current drug must stop without supervision (HOLD drugs, Stop mode, an open hold, the repeated-fault cap). When the supervisor process dies the kernel closes its connection to the pump resource manager, and `close_ocb` shuts the valve at once if the flag is set. The pump open uses `O_CLOEXEC` so spawned children never keep that connection alive. Measured: insulin latched after 20 of 20 supervisor kills, norepinephrine kept flowing after 20 of 20 (`docs/proof/safety-death.log`, `tests/safety_death_proof.sh`).
 - Repeated-fault cap: a 4th controller restart within 60 s, or fault gaps (RESUME drugs) or over-delivery (any drug) adding up to more than 3 times the drug budget within 10 minutes, switch every drug to HOLD with alarm "Repeated fault" until a nurse acknowledges (`lf_storm_*` in `src/common/lf_ledger.c`, `docs/proof/storm-crc.log`).
-- Controller state integrity: the controller seals its shared-memory block with a sequence number and CRC-32 after every control step and command. A restarted controller that finds a bad CRC starts cold from the prescribed order, and the supervisor counts the event. With an integrator of 512 and a rate of 37 times the order written into the block, the new controller ran at the 5 mL/h order (`docs/proof/storm-crc.log`).
+- Controller state integrity: the controller seals its shared-memory block with a sequence number and CRC-32 after every control step and command. A restarted controller that finds a bad CRC trusts nothing in the block, not even the running flag: it starts cold from the prescribed order, idle, with the alarm shown until a nurse acknowledges and starts it, and the supervisor counts the event. With an integrator of 512 and a rate of 37 times the order written into the block (the controller does it to itself on request of the fault injector and then dies), the new controller stood idle with the alarm and the rate set back to the 5 mL/h order (`docs/proof/storm-crc.log`).
 - Dead-man in the pump: if the supervisor stops refreshing the latch for 45 ms, the pump closes the valve on its next 5 ms step. A stopped supervisor (`SIGSTOP`) exercises it; `kill_safety` (`SIGKILL`) is caught first by hold-on-death for HOLD drugs and Stop mode, and by `slm` for norepinephrine. Evidence in `docs/proof/safety-restart.log` and `docs/proof/safety-death-final-image.log`.
 
 ## Quick start
@@ -122,11 +130,11 @@ node dev/mock-target.mjs        # optional mock target on :8090 when no QNX imag
 | Call | Effect |
 |---|---|
 | `GET /api/stream` | server-sent events, 20 Hz: samples, drug, ledger, results, processes |
-| `GET` or `POST /api/cmd?type=drug&value=0..4` | select drug (sets its default order) |
-| `GET` or `POST /api/cmd?type=supmode&value=0..2` | supervisor: none, stop (conventional pump), drug-aware |
-| `GET` or `POST /api/cmd?type=start\|stop\|rate\|bolus\|ack\|refill` | operator commands |
-| `GET` or `POST /api/fault?type=kill_ctl\|hang_ctl\|cpu_hog\|kill_gateway\|occlude\|bounce\|kill_safety\|rogue_latch\|corrupt_state\|clear` | inject one fault |
-| `GET` or `POST /api/suite?runs=N`, `GET /api/suite` | run every fault N times for the current drug and mode |
+| `POST /api/cmd?type=drug&value=0..4` | select drug (sets its default order) |
+| `POST /api/cmd?type=supmode&value=0..2` | supervisor: none, stop (conventional pump), drug-aware |
+| `POST /api/cmd?type=start\|stop\|rate\|bolus\|ack\|refill` | operator commands |
+| `POST /api/fault?type=kill_ctl\|hang_ctl\|cpu_hog\|kill_gateway\|occlude\|bounce\|kill_safety\|rogue_latch\|corrupt_state\|clear` | inject one fault |
+| `POST /api/suite?runs=N`, `GET /api/suite` | run every fault N times for the current drug and mode |
 | `GET /api/report`, `GET /api/report.csv` | every scored episode |
 
 ## Reproduce the experiment
@@ -179,10 +187,10 @@ Earlier runs are kept in `docs/proof/summary-n20-v6.md`, `v5` and `v4`; their sc
 
 ## What's next
 
-- Split the shared telemetry block. The controller and the fault injector map the whole block read and write, so a compromised one could change the supervisor's inputs (drug, mode, order, process table). The hold decision and the latch do not live there, but a separate region that only the supervisor writes is the clean fix.
-- Check the sender of heartbeat and tick pulses on the supervisor's channel, and reject combined messages in the pump driver.
-- Move the supervisor's `spawn()` and `waitpid()` of restarted processes to a helper thread. A controller restart runs after the valve is shut; a restart of the pump model, dashboard server or fault injector (and of the controller in mode None) runs in the supervisor's 5 ms loop with the valve open, and the pump's 45 ms dead-man covers a longer stall.
 - A secpol policy for the image on top of the per-process uid and ability drop.
+- Start, stop and bolus still go from the dashboard server straight to the controller, and the supervisor's rate cap reads the controller's run and bolus flags. Routing them through the supervisor would let the cap use an operating state that only the supervisor writes.
+- A login for the dashboard server. It listens on port 8080 of the target and changes the pump for anyone who can reach the port; the demo runs on a local QEMU forward.
+- The supervisor's 5 ms loop still waits for the pump model's answer to a latch command (the model runs above the controller and answers within one step); a pump that hangs would hold the loop until the dead-man closes the valve.
 - Interviews with ICU nurses and pump firmware engineers to replace the budget targets with values from practice.
 
 ## Repository layout

@@ -614,6 +614,11 @@ static void adopt(void)
 static void tick(void)
 {
     uint64_t now = lf_now_us();
+    /* the ledger and the watchdog count time between ticks: a tick that comes less than 3 ms after the last one
+     * (a forged pulse, or a backlog after a stall) is not a new 5 ms step */
+    static uint64_t last_run;
+    if (last_run && now - last_run < 3000) return;
+    last_run = now;
     /* Same rule as the pump's dead-man: the watchdog counts controller silence only while the supervisor
      * itself was running. A 5 ms tick that arrives more than 10 ms late means the whole machine stalled
      * (QEMU emulation pauses the guest), so that time does not count against the controller. */
@@ -685,6 +690,9 @@ int main(int argc, char **argv)
         g_shm = lf_shm_open(0);
         if (!g_shm) g_shm = lf_shm_open(1);
         if (g_shm && g_shm->magic != LF_MAGIC) {      /* damaged controller block: start a fresh one, keep the supervisor state */
+            pid_t cp = g_sup->procs[LF_P_CTL].pid;     /* the running controller still maps the old contents: stop it first */
+            if (cp > 0 && kill(cp, SIGKILL) == 0)
+                for (int i = 0; i < 200 && kill(cp, 0) == 0; i++) usleep(1000);
             memset(g_shm, 0, sizeof(*g_shm));
             g_shm->version = 2;
             g_shm->boot_us = g_sup->boot_us;

@@ -6,7 +6,7 @@ Every excerpt below is from this repository, shortened only where marked with `.
 
 **You need**: QNX SDP 8.0 (`source ~/qnx800/qnxsdp-env.sh`), a QNX 8.0 target (QEMU image from `scripts/mkimage.sh` works), and a C compiler on your host for the unit tests.
 
-**You will use**: pulses, fixed-priority channels, `name_attach`, a resource manager with devctl, `spawn` and `waitpid`, POSIX timers that deliver pulses, and shared memory.
+**You will use**: pulses, fixed-priority channels, `name_attach`, a resource manager with devctl, `spawn` and `waitpid` in a helper thread, POSIX timers that deliver pulses, and two shared-memory blocks with one writer each.
 
 ## Step 1 (3 min): put the decision in a table
 
@@ -141,18 +141,19 @@ static void trip(const char *why, int ctl_dead)
     uint64_t t = lf_now_us();
     int latched = pump_latch(1) == 0;
     ...
+    pid_t old_pid = 0;
     if (!ctl_dead && p->pid > 0) {
         kill(p->pid, SIGKILL);
-        waitpid(p->pid, NULL, 0);
+        old_pid = p->pid;            /* a helper thread waits for it to disappear, this loop never blocks */
     }
     p->alive = 0;
-    if (!resume_allowed()) {
-        g_shm->ctl.alarm = LF_ALARM_WATCHDOG;
+    if (lf_hold_new_gen(g_hold, resume_allowed())) {   /* a HOLD drug, or a hold that is already open */
+        g_shm->ctl.alarm = LF_ALARM_WATCHDOG;    /* the controller block is the supervisor's to write only while the controller is dead */
         g_shm->ctl.mode = LF_MODE_ALARM;
         hold_start(LF_ALARM_WATCHDOG);
     }
     ...
-    start_child(c);
+    start_child(c, old_pid);          /* sets a request flag and posts a semaphore; the helper thread calls spawn() */
 }
 ```
 

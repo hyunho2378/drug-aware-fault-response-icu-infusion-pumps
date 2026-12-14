@@ -506,6 +506,9 @@ static void *client(void *arg)
         req[got] = 0;
         if (strstr(req, "\r\n\r\n")) break;
     }
+    char *hend = strstr(req, "\r\n\r\n");
+    if (!hend) { reply(fd, 400, "text/plain", "bad request", 11); goto done; }   /* header larger than the buffer */
+    hend[2] = 0;                                      /* header fields are read up to here only, never into a body */
     char method[8], url[512];
     if (sscanf(req, "%7s %511s", method, url) != 2) goto done;
     char *q = strchr(url, '?');
@@ -565,7 +568,10 @@ int main(int argc, char **argv)
     if (dfd >= 0) {
         (void)fchown(dfd, LF_UID_GATEWAY, LF_UID_GATEWAY);
         int jfd = openat(dfd, "journal.jsonl", O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);   /* relative to the checked directory */
-        if (jfd >= 0) { (void)fchown(jfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(jfd); }
+        struct stat jst;
+        if (jfd >= 0 && fstat(jfd, &jst) == 0 && S_ISREG(jst.st_mode) && jst.st_nlink == 1)   /* not a hard link to another file */
+            (void)fchown(jfd, LF_UID_GATEWAY, LF_UID_GATEWAY);
+        if (jfd >= 0) close(jfd);
         close(dfd);
     }
     /* leave root before any thread or socket exists: the dashboard server cannot reach the valve latch (port 8080 needs no root) */

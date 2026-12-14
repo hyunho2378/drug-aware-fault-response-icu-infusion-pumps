@@ -30,6 +30,7 @@ typedef struct {
     float    last_order;
     uint64_t grace_win_us;      /* start of the 10 s window that counts grace renewals */
     uint32_t grace_n;
+    float    last_limit;        /* rate limit of the previous step: grace follows only a lower limit */
     double   wdv, wexp;                /* delivered and expected in the current 50 ms block */
     int      wn;
     double   pre[4];                   /* excess of the last four blocks, for a trip that opens its own episode */
