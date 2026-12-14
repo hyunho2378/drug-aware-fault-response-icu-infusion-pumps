@@ -1,103 +1,85 @@
-# Supervisor loss and latch policy proof (tests/safety_restart_proof.sh), 2026-12-13 06:43 UTC
+# Supervisor loss and latch policy proof (tests/safety_restart_proof.sh), v7 image, 2026-12-14 15:11 UTC
 # QNX 8.0 aarch64le under QEMU (TCG emulation). Times come from our own processes: the pump driver's clock and the shared-memory event log. No QNX kernel figures.
 # Launcher: QNX slm (System Launch and Monitor, priority 57) starts inf-safety and restarts it when it dies.
-# Pump dead-man: the valve shuts when the supervisor has not refreshed the latch for 45 ms, checked every 5 ms pump step.
-# Latch policy: the pump driver accepts the latch devctl only from euid 0; controller, server and injector run as uid 2010, 2020, 2030.
-
 == drug 0, drug-aware mode
-t=  62.10s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=0 flow=5.60 mode=1 alarm=0 safety_pid=274451 restarts=0 delivered=0.0060
+{"ok":1}
+{"ok":1,"sup_mode":2}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":5.0}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":5.0}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":5.0}
+t=7255.24s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=120 flow=5.50 mode=1 alarm=0 safety_pid=4108307 restarts=160 delivered=8.5100
 == rogue latch from the fault injector
-t=  63.23s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=5.00 mode=1 alarm=0 safety_pid=274451 restarts=0 delivered=0.0070
+{"ok":1,"rc":0,"res":0}
+t=7256.01s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=3.40 mode=1 alarm=0 safety_pid=4108307 restarts=160 delivered=8.5110
 == kill the supervisor
-supervisor killed at 63.851 s, restarted by slm and adopted at 63.871 s: 20 ms
-t=  65.11s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=6.60 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0100
-t=  65.99s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=6.10 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0110
-t=  67.04s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=4.30 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0120
-t=  68.02s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=5.90 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0140
-t=  69.02s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=3.90 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0150
-t=  69.86s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=5.50 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0160
-t=  73.62s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=6.20 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0210
+{"ok":1,"rc":0,"res":0}
+supervisor killed at 7256.473 s, restarted by slm and adopted at 7256.496 s: 23 ms
+t=7257.40s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=5.20 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5130
+t=7258.11s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=5.60 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5140
+t=7258.82s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=5.30 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5150
+t=7259.53s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=3.80 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5160
+t=7260.25s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=4.10 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5170
+t=7260.86s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=5.90 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5180
+t=7264.21s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=4.00 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5230
 == after 10 s without acknowledge
-t=  84.38s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=5.90 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0360
+t=7274.69s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=3.60 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5370
 == acknowledge
-t=  86.14s latch=0 deadman=0 deadman_count=0 silence_us=0 denied=1 flow=6.10 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0380
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":5.0}
+t=7276.17s latch=0 deadman=0 deadman_count=1 silence_us=48714 denied=121 flow=3.70 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5390
 == freeze the supervisor for 1 s (SIGSTOP from a root shell on the target): the pump's dead-man must shut the valve
-t=  88.61s latch=1 deadman=0 deadman_count=1 silence_us=49707 denied=1 flow=3.40 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0410
+t=7278.34s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=121 flow=4.90 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5410
 == after 10 s without acknowledge
-t=  99.36s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=1 flow=3.80 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0560
+t=7288.82s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=121 flow=6.10 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5550
 == acknowledge
-t= 101.10s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=1 flow=4.20 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0590
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":5.0}
+t=7290.32s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=121 flow=4.10 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5570
 == events
-   88.289 s DEADMAN        src=0 a=49707 b=1
-   88.634 s LATCH_RELEASE  src=2 a=1 b=0
-   88.996 s LATCH_RELEASE  src=2 a=1 b=0
-   89.395 s LATCH_RELEASE  src=2 a=1 b=0
-   92.014 s EPISODE_END    src=2 a=1111 b=1307
+ 7278.014 s DEADMAN        src=0 a=45244 b=2
+ 7280.745 s EPISODE_END    src=2 a=1061 b=97
 results [t_ms,fault,drug,mode,gap_s,over_ml,trip_ms,resume_ms,pass,reason] (last 4):
-  [66719, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
-  [92014, 0, 0, 2, 1.111, 0.0013, 0, 2725, 0, 5]
+  [7244313, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
+  [7249467, 10, 0, 2, 0.0, 0.0, -1, -1, 1, 0]
+  [7259282, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
+  [7280744, 0, 0, 2, 1.061, 0.0001, 0, 1739, 0, 5]
 
 == drug 3, drug-aware mode
-t= 106.44s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=1 flow=3.10 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0640
+{"ok":1}
+{"ok":1,"sup_mode":2}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+t=7295.30s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=121 flow=1.90 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5620
 == rogue latch from the fault injector
-t= 107.50s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=3.30 mode=1 alarm=0 safety_pid=557058 restarts=1 delivered=0.0650
+{"ok":1,"rc":0,"res":0}
+t=7296.11s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=122 flow=3.90 mode=1 alarm=0 safety_pid=4112403 restarts=161 delivered=8.5630
 == kill the supervisor
-supervisor killed at 108.173 s, restarted by slm and adopted at 108.190 s: 17 ms
-t= 109.35s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=4.50 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0660
-t= 110.29s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=1.80 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0670
-t= 111.22s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=1.70 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0680
-t= 112.16s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=1.90 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0690
-t= 113.09s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=1.50 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0700
-t= 114.04s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=3.30 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0700
-t= 117.73s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=2.30 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0730
+{"ok":1,"rc":0,"res":0}
+supervisor killed at 7296.586 s, restarted by slm and adopted at 7296.600 s: 14 ms
+t=7297.55s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=0.70 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7298.27s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=-0.80 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7298.88s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=-1.30 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7299.61s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=-1.40 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7300.34s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=-0.80 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7301.06s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=-0.50 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
+t=7304.53s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=1.10 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
 == after 10 s without acknowledge
-t= 128.42s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=2.80 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0820
+t=7315.00s latch=1 deadman=1 deadman_count=2 silence_us=45244 denied=122 flow=0.80 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5630
 == acknowledge
-t= 130.14s latch=0 deadman=0 deadman_count=1 silence_us=49707 denied=2 flow=4.70 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0840
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+t=7316.48s latch=0 deadman=0 deadman_count=2 silence_us=45244 denied=122 flow=2.10 mode=1 alarm=0 safety_pid=4169747 restarts=162 delivered=8.5640
 == freeze the supervisor for 1 s (SIGSTOP from a root shell on the target): the pump's dead-man must shut the valve
-t= 132.61s latch=1 deadman=1 deadman_count=2 silence_us=45446 denied=2 flow=0.30 mode=3 alarm=3 safety_pid=614402 restarts=2 delivered=0.0850
+t=7318.73s latch=1 deadman=1 deadman_count=3 silence_us=47081 denied=122 flow=-1.20 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5650
 == after 10 s without acknowledge
-t= 143.30s latch=1 deadman=1 deadman_count=2 silence_us=45446 denied=2 flow=1.40 mode=3 alarm=3 safety_pid=614402 restarts=2 delivered=0.0850
+t=7329.21s latch=1 deadman=1 deadman_count=3 silence_us=47081 denied=122 flow=-0.40 mode=3 alarm=3 safety_pid=4169747 restarts=162 delivered=8.5650
 == acknowledge
-t= 145.00s latch=0 deadman=0 deadman_count=2 silence_us=45446 denied=2 flow=1.90 mode=1 alarm=0 safety_pid=614402 restarts=2 delivered=0.0860
+{"ok":1,"rc":0,"status":0,"mode":1,"alarm":0,"rate":3.0}
+t=7330.72s latch=0 deadman=0 deadman_count=3 silence_us=47081 denied=122 flow=1.80 mode=1 alarm=0 safety_pid=4169747 restarts=162 delivered=8.5660
 == events
-  107.179 s FAULT          src=4 a=11 b=0
-  107.180 s POLICY_BLOCK   src=4 a=1 b=1
-  108.173 s FAULT          src=4 a=10 b=0
-  108.190 s SUP_ADOPT      src=2 a=614402 b=2
-  111.034 s EPISODE_END    src=2 a=0 b=81
-  132.291 s DEADMAN        src=0 a=45446 b=2
-  141.279 s EPISODE_END    src=2 a=10009 b=6
-  143.997 s LATCH_RELEASE  src=2 a=2 b=0
+ 7315.470 s LATCH_RELEASE  src=2 a=2 b=0
+ 7318.405 s DEADMAN        src=0 a=47081 b=3
+ 7329.697 s LATCH_RELEASE  src=2 a=2 b=0
 results [t_ms,fault,drug,mode,gap_s,over_ml,trip_ms,resume_ms,pass,reason] (last 4):
-  [66719, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
-  [92014, 0, 0, 2, 1.111, 0.0013, 0, 2725, 0, 5]
-  [111034, 10, 3, 2, 0.0, 0.0001, -1, -1, 1, 0]
-  [141279, 0, 3, 2, 10.009, 0.0, 0, -1, 1, 0]
-
-# launcher used at boot, process owners and abilities (pidin on the target):
-slm
-  262162 data/infusion/bin/slm                                                             57r       1          0 
-  274453 data/infusion/bin/inf-plant                                                       56f       1          0 
-  290840 data/infusion/bin/inf-ctl                                                         50f       1       2010 
-  290841 data/infusion/bin/inf-gateway                                                     35r       1       2020 
-  290842 data/infusion/bin/inf-chaos                                                       40f       1       2030 
-  614402 data/infusion/bin/inf-safety                                                      58f  262162          0 
-inf-ctl
-           spawn_setuid  --L-
-                 setuid  --L-
-               priority  RN--
-             connection  RN--
-                 signal  R---
-inf-chaos
-           spawn_setuid  --L-
-                 setuid  --L-
-               priority  RN--
-             connection  R---
-                 signal  RN--
-inf-gateway
-           spawn_setuid  --L-
-                 setuid  --L-
-               priority  RN--
-             connection  R---
-                 signal  R---
+  [7244313, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
+  [7249467, 10, 0, 2, 0.0, 0.0, -1, -1, 1, 0]
+  [7259282, 10, 0, 2, 0.0, 0.0001, -1, -1, 1, 0]
+  [7280744, 0, 0, 2, 1.061, 0.0001, 0, 1739, 0, 5]

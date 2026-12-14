@@ -31,7 +31,7 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 - The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2 with `slog2_register()` and `slog2f()`.
 - System Launch and Monitor (`slm`) restarts the supervisor itself. The restarted instance adopts the running processes from shared memory.
 - Pump, controller, gateway and fault injector drop root at start with `procmgr_ability()` and `setuid()`. The pump resource manager checks the sender of every write command with `iofunc_client_info_ext()`: only the supervisor moves the valve, only the controller drives the motor. The dashboard server maps the telemetry block read only and asks the supervisor for every change, which checks the drug library limits. The `rogue_latch` fault proves the refusal.
-- QNX 8.0 has no adaptive partitioning, so CPU isolation comes from priorities: supervisor 58 and pump 56 above a controller that demotes itself to 9 when it starves the CPU.
+- QNX 8.0 has no adaptive partitioning, so CPU isolation comes from priorities: supervisor 58 and pump 56 above the controller, which can be demoted to 9 so that CPU hogs starve it.
 - The pump has two last lines of defence: a 45 ms dead-man if the supervisor goes silent, and hold-on-death, which shuts the valve in `close_ocb` the moment a dead supervisor's connection closes while a HOLD drug runs.
 - A repeated-fault cap turns every drug into HOLD after a 4th controller restart in 60 s, and the controller's shared state carries a CRC-32 so a corrupted block is never resumed from.
 - The dashboard is React, fed by server-sent events at 20 Hz.
@@ -48,12 +48,12 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 ## Accomplishments that we're proud of
 
 - 960 scored fault episodes: 3 supervisor modes x 2 drugs x 8 faults x 20 runs, all from one script on the current code.
-- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.000 s and 0.028 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget. Totals: None 213 of 320, Stop 219 of 320, Drug-aware 300 of 320; insulin passed 160 of 160 in Drug-aware mode.
+- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.000 s in both. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.95 s against a 1.0 s budget. Totals: None 240 of 320, Stop 220 of 320, Drug-aware 300 of 320; insulin passed 160 of 160 in Drug-aware mode.
 - Insulin stayed latched for 12 s with no acknowledge, a start without acknowledge was refused, and only the acknowledge opened the valve (docs/proof/hold-proof.log).
-- A 10 x key bounce is cut to the drug library maximum, and with the rate cap it over-delivered 0.0004 mL of norepinephrine and recovered in a median 0.045 s. Without supervision it was 0.0126 mL and never cleared.
-- Supervisor killed 20 times per drug: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20.
-- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in every case, 0 of 40 (docs/proof/sensitivity-v6.md).
-- Independent reviews found and we fixed 39 issues over three rounds; 69 host unit tests cover the ledger, hold, repeated-fault and CRC rules.
+- A 10 x key bounce entry is cut to the drug library maximum (2 x the order), and with the rate cap it over-delivered at most 0.0004 mL of norepinephrine and recovered in a median 0.050 s. Without supervision the wrong rate ran until the nurse noticed after 9 s: at most 0.0126 mL.
+- Supervisor killed 20 times per drug on the final image: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20. In the experiment, norepinephrine passed 20 of 20 with 19 runs without any valve closure and one 45 ms dead-man closure.
+- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in every case, 0 of 40 (docs/proof/sensitivity-v7.md).
+- Independent reviews found and we fixed issues over four rounds, among them an acknowledge that did not check which hold it belonged to; 86 host unit tests cover the ledger, hold, repeated-fault and CRC rules.
 
 ## What we learned
 

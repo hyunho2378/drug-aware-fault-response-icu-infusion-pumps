@@ -1,15 +1,16 @@
+# Final v7 image, QNX 8.0 aarch64le under QEMU (TCG), 2026-12-14 15:11 UTC. Times come from our own processes.
 == repeated-fault cap: kill the controller 4 times, 6 s apart (no reset in between)
-kill 1 (+1 s): latch=0 flow=5.00 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=0 shm_bad=0
-kill 2 (+1 s): latch=0 flow=4.97 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=0 shm_bad=0
-kill 3 (+1 s): latch=0 flow=4.93 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=0 shm_bad=0
-kill 4 (+1 s): latch=1 flow=0.02 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+kill 1 (+1 s): latch=0 flow=5.01 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=54 shm_bad=0
+kill 2 (+1 s): latch=1 flow=0.10 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=55 shm_bad=0
+kill 3 (+1 s): latch=1 flow=-0.26 rate_set=5.0 mode=3 alarm=3 storm=1 storm_count=55 shm_bad=0
+kill 4 (+1 s): latch=1 flow=-0.03 rate_set=5.0 mode=3 alarm=3 storm=1 storm_count=55 shm_bad=0
 == 10 s later, no acknowledge
-latch=1 flow=0.28 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+latch=1 flow=-0.65 rate_set=5.0 mode=3 alarm=3 storm=1 storm_count=55 shm_bad=0
 == acknowledge
-latch=0 flow=5.02 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
+latch=0 flow=4.96 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=55 shm_bad=0
 == one more kill after the acknowledge: automatic resumption is back
-latch=0 flow=5.20 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
+latch=0 flow=4.83 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=55 shm_bad=0
 == corrupted controller state: integrator 512 and rate 37 x order written into shared memory, then the controller dies
-before: latch=0 flow=4.91 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
-+0.5 s: latch=0 flow=5.57 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=1
-+2.5 s: latch=0 flow=5.24 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=1
+before: latch=0 flow=4.77 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=55 shm_bad=0
++0.5 s: latch=0 flow=5.10 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=55 shm_bad=1
++2.5 s: latch=0 flow=5.19 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=55 shm_bad=1
