@@ -302,7 +302,6 @@ static void ledger_tick(uint64_t now)
     if (f & LF_LG_NOFLOW)
         lf_event(g_shm, LF_EV_NOFLOW, LF_P_SAFETY, (int32_t)g_lg.noflow_ms, g_shm->drug);
     if (f & LF_LG_OVERRATE) {
-        const lf_drug_t *d = cur_drug();
         /* the decision does not wait for the pump: if the latch cannot be confirmed now, tick re-applies it */
         int ok = pump_latch(1) == 0;
         __atomic_add_fetch(&g_shm->rate_fix_seq, 1, __ATOMIC_RELEASE);   /* controller reloads the order */
