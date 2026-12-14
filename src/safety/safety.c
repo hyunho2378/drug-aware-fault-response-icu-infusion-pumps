@@ -701,7 +701,7 @@ int main(int argc, char **argv)
              * drug library, then writes */
             struct _client_info ci;
             int ok = info.msglen >= (int)sizeof(lf_gw_msg_t) && ConnectClientInfo(info.scoid, &ci, 0) == 0 &&
-                     (ci.cred.euid == 0 || ci.cred.euid == LF_UID_GATEWAY);
+                     ci.cred.euid == LF_UID_GATEWAY;
             if (!ok) {
                 lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, 3);
                 MsgError(rcvid, EPERM);
@@ -737,9 +737,9 @@ int main(int argc, char **argv)
             continue;
         }
         if (rx.type == LF_CMD_ACK_ALARM && info.msglen >= (int)sizeof(lf_ack_t)) {
-            /* only the controller (or root) may acknowledge; the kernel tells us who sent the message */
+            /* only the controller may acknowledge; the kernel tells us who sent the message */
             struct _client_info ci;
-            int ok = ConnectClientInfo(info.scoid, &ci, 0) == 0 && (ci.cred.euid == 0 || ci.cred.euid == LF_UID_CTL);
+            int ok = ConnectClientInfo(info.scoid, &ci, 0) == 0 && ci.cred.euid == LF_UID_CTL;
             if (!ok) {
                 lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, 2);
                 MsgError(rcvid, EPERM);
