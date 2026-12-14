@@ -1,0 +1,23 @@
+최종(4차) 검토 결과 — README "What's next" 미기재 CRITICAL/HIGH 항목만 보고합니다.
+
+1. [CRITICAL] 컨트롤러 사망/블록 손상 후 adopt()가 밸브를 열어 두고 dead-man을 갱신함
+   위치: [src/safety/safety.c:531-535](file:///Users/juhyunho/qnx-hack/lifeline/src/safety/safety.c#L531-L535), [577-609](file:///Users/juhyunho/qnx-hack/lifeline/src/safety/safety.c#L577-L609), [666](file:///Users/juhyunho/qnx-hack/lifeline/src/safety/safety.c#L666), [692-702](file:///Users/juhyunho/qnx-hack/lifeline/src/safety/safety.c#L692-L702)
+   원인: RESUME 약물에서 inf-ctl이 사망했거나 main()이 손상된 블록 때문에 방금 SIGKILL한 직후에도 adopt()가 `!procs[LF_P_CTL].alive`를 확인하지 않아 `closed=0`, `g_state=0`, `pump_latch(0)`으로 진행하며, `alive==0`이라 워치독(666행)도 동작하지 않아 컨트롤러 없이 마지막 모터 값으로 개방 루프 주입이 지속됨.
+   수정: 580행 `closed = 1` 조건에 `|| !g_sup->procs[LF_P_CTL].alive`를 추가하고, 손상 블록 복구 직후에는 `hold_start(LF_ALARM_WATCHDOG)`로 간호사 확인 전까지 밸브를 잠금.
+
+2. [HIGH / 신규 diff 버그] 짧거나 unlink된 /infusion_telem이 손상 블록 복구(SIGKILL, ctl.boots=1, shm_bad++)를 우회함
+   위치: [src/safety/safety.c:690-702](file:///Users/juhyunho/qnx-hack/lifeline/src/safety/safety.c#L690-L702), [src/common/lf_util.c:41](file:///Users/juhyunho/qnx-hack/lifeline/src/common/lf_util.c#L41), [47-57](file:///Users/juhyunho/qnx-hack/lifeline/src/common/lf_util.c#L47-L57), [README.md:86](file:///Users/juhyunho/qnx-hack/lifeline/README.md#L86)
+   원인: /infusion_telem이 truncate(신규 fstat 검사로 NULL 반환)되거나 unlink되면 691행 `lf_shm_open(1)`이 실행 중인 inf-ctl과 경합하며 ftruncate/memset 후 `magic=LF_MAGIC`(및 `ctl.boots=0`, 잘못된 `boot_us`)을 기록해 692행 `magic != LF_MAGIC` 분기가 건너뛰어지며, 기존 inf-ctl 미종료(고아 매핑 유지)·`shm_bad` 미계수·무알람 IDLE 시작이 발생함(첫 4바이트에 magic이 남은 짧은 파일도 동일).
+   수정: `lf_shm_open(0)`이 NULL이면 `lf_shm_open(1)` 호출 전에 먼저 `procs[LF_P_CTL].pid`를 SIGKILL·대기하고, 재구축 플래그 `rebuilt || g_shm->magic != LF_MAGIC` 조건으로 `memset`/`boot_us=g_sup->boot_us`/`ctl.boots=1`/`shm_bad++`를 일괄 실행.
+
+3. [HIGH] inf-ctl의 런타임 ftruncate(fd, 0)로 루트 inf-safety를 SIGBUS로 즉시 강제 종료 가능
+   위치: [src/common/lf_util.c:28-44](file:///Users/juhyunho/qnx-hack/lifeline/src/common/lf_util.c#L28-L44), [49](file:///Users/juhyunho/qnx-hack/lifeline/src/common/lf_util.c#L49), [src/ctl/ctl.c:315](file:///Users/juhyunho/qnx-hack/lifeline/src/ctl/ctl.c#L315)
+   원인: 신규 fstat 크기 검사는 open 시점(41행)만 막을 뿐, `/infusion_telem` 소유자이자 `O_RDWR`로 연 inf-ctl이 매핑 이후 `ftruncate(fd, 0)`를 호출하면 루트 inf-safety(및 gateway/chaos)가 다음 `g_shm` 접근 시 SIGBUS로 사망함(`PROCMGR_AID_SIGNAL` 차단 우회, 2번 버그와 결합 시 반복 크래시 루프).
+   수정: inf-safety가 컨트롤러 쓰기 가능 SHM을 매핑하지 않도록 이벤트 링을 `lf_sup_t`로 옮기고 컨트롤러 상태를 QNX 메시지로 전달하거나, 크기 축소 불가 SHM 핸들/권한으로 분리.
+
+4. [HIGH] 재시작 판정이 손상 가능한 컨트롤러 블록의 g_st->boots에만 의존해 CRC 검사·알람 우회 가능
+   위치: [src/ctl/ctl.c:329-348](file:///Users/juhyunho/qnx-hack/lifeline/src/ctl/ctl.c#L329-L348), [README.md:95](file:///Users/juhyunho/qnx-hack/lifeline/README.md#L95)
+   원인: `warm = g_st->boots > 0`이 손상 대상 블록 내부 값에 의존하므로 오염(또는 2번 버그)으로 `boots`가 0이 되면 `lf_ctl_valid()`·`LF_EV_SHM_BAD`·`LF_MODE_ALARM` 설정을 건너뛰고 `g_st->alarm`도 초기화하지 않은 채 조용히 `LF_MODE_IDLE`로 기동함(README 95행 불일치).
+   수정: `g_sup->procs[LF_P_CTL].restarts > 0` 또는 `pid != 0 && pid != getpid()` 등 감독자 블록 기준으로 재시작 여부를 판정하고 `!warm` 분기에서 `g_st->alarm = LF_ALARM_NONE` 명시.
+
+요약: 신규 4차 diff의 `map_block` fstat 검사와 `adopt` 손상 블록 처리는 위 1~4번을 해결하면 닫힘. 그 외 README "What's next" 미기재 CRITICAL/HIGH 없음.
