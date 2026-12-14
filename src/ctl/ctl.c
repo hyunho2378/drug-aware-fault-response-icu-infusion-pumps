@@ -42,7 +42,8 @@
 #define PRESSURE_ALARM    110.0f   /* kPa                                    */
 #define OCCL_CONFIRM_N    6        /* consecutive cycles above the limit      */
 
-static lf_shm_t *g_shm;
+static lf_shm_t *g_shm;            /* the controller's own block: this process writes it */
+static const lf_sup_t *g_sup;      /* the supervisor's block, read only: drug, order, hold */
 static int g_pump_fd = -1;
 static lf_pid_t g_pid;
 static lf_ctl_state_t *g_st;        /* lives in shared memory                  */
@@ -84,8 +85,6 @@ static void apply_sched(int mode)
     g_st->sched = (uint8_t)mode;
     if (g_tick_coid >= 0 && tick_start(mode == LF_SCHED_RT ? LF_PRIO_CTL : LF_PRIO_FAIR) != 0)
         exit(1);                                      /* no timer, no control loop: let the supervisor restart us */
-    g_shm->procs[LF_P_CTL].prio = (mode == LF_SCHED_RT) ? LF_PRIO_CTL : LF_PRIO_FAIR;
-    g_shm->procs[LF_P_CTL].policy = (mode == LF_SCHED_RT) ? 0 : 1;
     lf_event(g_shm, LF_EV_SCHED, LF_P_CTL, mode, 0);
 }
 
@@ -99,8 +98,8 @@ static uint32_t g_shown_gen;      /* hold generation this controller has shown a
 
 static int held_unacked(void)
 {
-    if (!__atomic_load_n(&g_shm->sup_hold, __ATOMIC_ACQUIRE)) return 0;
-    return __atomic_load_n(&g_shm->ack_gen, __ATOMIC_ACQUIRE) != __atomic_load_n(&g_shm->sup_hold_gen, __ATOMIC_ACQUIRE);
+    if (!__atomic_load_n(&g_sup->sup_hold, __ATOMIC_ACQUIRE)) return 0;
+    return __atomic_load_n(&g_shm->ack_gen, __ATOMIC_ACQUIRE) != __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
 }
 
 static int blocked(void)
@@ -110,13 +109,13 @@ static int blocked(void)
 
 static float drug_max_rate(void)
 {
-    int d = g_shm->drug < LF_NDRUGS ? g_shm->drug : 0;
+    int d = g_sup->drug < LF_NDRUGS ? g_sup->drug : 0;
     return lf_drugs[d].max_rate_ml_h;
 }
 
 static float drug_bolus_rate(void)
 {
-    return lf_bolus_rate(g_shm->drug);
+    return lf_bolus_rate(g_sup->drug);
 }
 
 static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
@@ -165,6 +164,12 @@ static int handle_cmd(const lf_cmd_t *c, lf_reply_t *r)
         /* fault injection only: the command register takes a wrong value (key bounce, 10 -> 100 mL/h) */
         g_st->rate_set = lf_clampf(c->value, 0.0f, drug_max_rate());
         break;
+    case LF_CMD_SCRIBBLE:
+        /* fault injection only: a controller bug writes garbage over its own state and dies of it */
+        g_st->integ = 512.0f;
+        g_st->rate_set = g_sup->order_rate * 37.0f;
+        kill(getpid(), SIGKILL);
+        break;
     case LF_CMD_SET_SCHED:
         apply_sched(c->value > 0.5f ? LF_SCHED_FAIR : LF_SCHED_RT);
         break;
@@ -196,16 +201,16 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
 
     /* supervisor requests, read only: a hold shows as an alarm here, a rate fix reloads the order */
     if (held_unacked()) {
-        g_shown_gen = __atomic_load_n(&g_shm->sup_hold_gen, __ATOMIC_ACQUIRE);
+        g_shown_gen = __atomic_load_n(&g_sup->sup_hold_gen, __ATOMIC_ACQUIRE);
         if (g_st->alarm == LF_ALARM_NONE) {
-            g_st->alarm = g_shm->sup_alarm ? g_shm->sup_alarm : LF_ALARM_WATCHDOG;
+            g_st->alarm = g_sup->sup_alarm ? g_sup->sup_alarm : LF_ALARM_WATCHDOG;
             g_st->mode = LF_MODE_ALARM;
         }
     }
-    uint32_t fix = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
+    uint32_t fix = __atomic_load_n(&g_sup->rate_fix_seq, __ATOMIC_ACQUIRE);
     if (fix != g_st->rate_fix_seen) {
         g_st->rate_fix_seen = fix;
-        g_st->rate_set = lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate());
+        g_st->rate_set = lf_clampf(g_sup->order_rate, 0.0f, drug_max_rate());
         lf_event(g_shm, LF_EV_RATE, LF_P_CTL, (int32_t)(g_st->rate_set * 10), 1);
     }
 
@@ -280,7 +285,7 @@ static void control_step(uint64_t t_start_cycles, int64_t jitter_us)
     __atomic_store_n(&g_shm->sample_head, i + 1, __ATOMIC_RELEASE);   /* slot complete before the head moves */
     g_shm->cycles_total++;
     /* the image is still starting services for the first 30 s: count misses from there on */
-    if (g_shm->cycles_total == 3000 && g_shm->trips == 0) { g_shm->deadline_misses = 0; g_shm->jitter_misses = 0; }
+    if (g_shm->cycles_total == 3000 && g_sup->trips == 0) { g_shm->deadline_misses = 0; g_shm->jitter_misses = 0; }
     if (cycle_us > LF_DEADLINE_US) { g_shm->deadline_misses++; lf_event(g_shm, LF_EV_DEADLINE, LF_P_CTL, (int32_t)cycle_us, 0); }
     if (llabs(jitter_us) > LF_JITTER_LIMIT_US) g_shm->jitter_misses++;
 
@@ -310,6 +315,8 @@ int main(void)
     g_shm = lf_shm_open(0);
     if (!g_shm) { fprintf(stderr, "inf-ctl: telemetry block missing (is inf-safety running?)\n"); return 1; }
     g_st = &g_shm->ctl;
+    for (int i = 0; i < 100 && !g_sup; i++) { g_sup = lf_sup_open_ro(); if (!g_sup) usleep(50000); }
+    if (!g_sup) { fprintf(stderr, "inf-ctl: supervisor block missing\n"); return 1; }
 
     /* the pump may not exist yet right after boot; wait for it */
     for (int tries = 0; tries < 100 && g_pump_fd < 0; tries++) {
@@ -321,29 +328,28 @@ int main(void)
     lf_pid_init(&g_pid, 1.0f, 8.0f, 0.0f, -FLOW_MAX_ML_H, FLOW_MAX_ML_H);
     int warm = g_st->boots > 0;
     if (warm && !lf_ctl_valid(g_st)) {
-        /* the dead instance left a corrupted block: start cold from the prescribed order. Only the running
-         * flag is kept when it is a clean 0 or 1; the supervisor still needs 5 clean heartbeats to reopen. */
-        int run = g_st->running == 1;
+        /* the dead instance left a corrupted block: nothing in it is trusted, not even the running flag. Start
+         * cold from the prescribed order, idle, with an alarm: a nurse looks at the pump and starts it again. */
         lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_st->seq, 1);
         g_st->integ = 0.0f;
-        g_st->rate_set = g_shm->order_rate > 0.0f ? lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate()) : 0.0f;
+        g_st->rate_set = g_sup->order_rate > 0.0f ? lf_clampf(g_sup->order_rate, 0.0f, drug_max_rate()) : 0.0f;
         g_st->bolus_left_ml = 0.0f;
-        g_st->running = (uint8_t)run;
-        g_st->mode = run ? LF_MODE_RUN : LF_MODE_IDLE;
-        g_st->alarm = LF_ALARM_NONE;
+        g_st->running = 0;
+        g_st->mode = LF_MODE_ALARM;
+        g_st->alarm = LF_ALARM_WATCHDOG;
         g_st->sched = LF_SCHED_RT;
-        g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);
+        g_st->rate_fix_seen = __atomic_load_n(&g_sup->rate_fix_seq, __ATOMIC_ACQUIRE);
     }
     g_pid.integ = warm ? g_st->integ : 0.0f;
-    if (!warm) { g_st->rate_set = g_shm->order_rate > 0.0f ? lf_clampf(g_shm->order_rate, 0.0f, drug_max_rate()) : 0.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0;
+    if (!warm) { g_st->rate_set = g_sup->order_rate > 0.0f ? lf_clampf(g_sup->order_rate, 0.0f, drug_max_rate()) : 0.0f; g_st->mode = LF_MODE_IDLE; g_st->running = 0;
                  g_st->bolus_left_ml = 0.0f; g_st->integ = 0.0f; g_st->sched = LF_SCHED_RT; }
     g_st->boots++;
-    if (!warm) g_st->rate_fix_seen = __atomic_load_n(&g_shm->rate_fix_seq, __ATOMIC_ACQUIRE);   /* warm: a pending fix still applies */
+    if (!warm) g_st->rate_fix_seen = __atomic_load_n(&g_sup->rate_fix_seq, __ATOMIC_ACQUIRE);   /* warm: a pending fix still applies */
     lf_ctl_seal(g_st);
 
     name_attach_t *att = name_attach(NULL, LF_NAME_CTL, 0);
     if (!att) { perror("inf-ctl: name_attach"); return 1; }
-    if (lf_drop_to(LF_UID_CTL, LF_KEEP_PULSE | LF_KEEP_SHM) != 0) return 1;   /* from here on the controller cannot touch the valve latch */
+    if (lf_drop_to(LF_UID_CTL, LF_KEEP_PULSE) != 0) return 1;   /* from here on the controller cannot touch the valve latch */
 
     apply_sched(g_st->sched == LF_SCHED_FAIR ? LF_SCHED_FAIR : LF_SCHED_RT);
 

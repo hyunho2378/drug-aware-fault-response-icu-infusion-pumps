@@ -207,7 +207,14 @@ int lf_trip_holds(int sup_mode, int drug)
 
 int lf_ack_accept(int hold, int state, uint32_t gen, uint32_t hold_gen)
 {
-    return hold && state == 0 && gen == hold_gen;
+    return hold && state == 0 && gen != 0 && gen == hold_gen;      /* 0 is "nothing shown": never a valid acknowledge */
+}
+
+int lf_hold_new_gen(int hold, int resume_ok)
+{
+    /* every trip while a hold is open starts a new generation, also for a drug that would otherwise resume:
+     * an acknowledge shown or sent before this trip must not release the valve after it */
+    return hold || !resume_ok;
 }
 
 float lf_bolus_rate(int drug)

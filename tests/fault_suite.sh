@@ -14,17 +14,18 @@ DRUGS="${DRUGS:-0 3}"
 mkdir -p "$OUT"
 
 get() { curl -s -m 5 --retry 5 --retry-delay 1 --retry-connrefused "$B$1"; }
+post() { curl -s -m 5 -X POST --retry 5 --retry-delay 1 --retry-connrefused "$B$1"; }
 num() { sed -n "s/.*\"$1\":\([0-9]*\).*/\1/p"; }
 
 echo "suite start $(date -u +%FT%TZ) N=$N" | tee "$OUT/suite.log"
 for m in $MODES; do
   for d in $DRUGS; do
-    get "/api/cmd?type=supmode&value=$m" >/dev/null
-    get "/api/cmd?type=drug&value=$d" >/dev/null
-    get "/api/cmd?type=ack" >/dev/null
-    get "/api/cmd?type=start" >/dev/null
+    post "/api/cmd?type=supmode&value=$m" >/dev/null
+    post "/api/cmd?type=drug&value=$d" >/dev/null
+    post "/api/cmd?type=ack" >/dev/null
+    post "/api/cmd?type=start" >/dev/null
     sleep 2
-    get "/api/suite?runs=$N" >/dev/null
+    post "/api/suite?runs=$N" >/dev/null
     while :; do
       sleep 5
       s=$(get "/api/suite")

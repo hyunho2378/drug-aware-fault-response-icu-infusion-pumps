@@ -39,7 +39,8 @@
 #define PORT 8080
 #define MAX_CLIENTS 24
 
-static const lf_shm_t *g_shm;      /* read only: every change goes to the supervisor as a message */
+static const lf_shm_t *g_shm;      /* controller block, read only */
+static const lf_sup_t *g_sup;      /* supervisor block, read only */      /* read only: every change goes to the supervisor as a message */
 static const char *g_root = "/opt/infusion/ui";
 static volatile int g_clients;
 static pthread_mutex_t g_pump_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -158,14 +159,14 @@ static void json_state(sbuf_t *b, uint64_t *sample_cursor, uint64_t *event_curso
     sb_add(b, ",\"ctl\":{\"rate\":%.1f,\"mode\":%u,\"alarm\":%u,\"sched\":%u,\"running\":%u,\"boots\":%u,\"bolus\":%.3f}",
            c->rate_set, c->mode, c->alarm, c->sched, c->running, c->boots, c->bolus_left_ml);
     sb_add(b, ",\"stat\":{\"cycles\":%u,\"dmiss\":%u,\"jmiss\":%u,\"trips\":%u,\"trip_us\":%u,\"recover_ms\":%u,\"hb_gap\":%u,\"stalls\":%u,\"storm\":%u,\"storm_count\":%u,\"shm_bad\":%u}",
-           g_shm->cycles_total, g_shm->deadline_misses, g_shm->jitter_misses, g_shm->trips,
-           g_shm->last_trip_us, g_shm->last_recover_ms, g_shm->hb_last_gap_us, g_shm->stalls,
-           (unsigned)g_shm->storm, g_shm->storm_count, g_shm->shm_bad);
+           g_shm->cycles_total, g_shm->deadline_misses, g_shm->jitter_misses, g_sup->trips,
+           g_sup->last_trip_us, g_sup->last_recover_ms, g_sup->hb_last_gap_us, g_sup->stalls,
+           (unsigned)g_sup->storm, g_sup->storm_count, g_sup->shm_bad);
 
     sb_add(b, ",\"procs\":[");
     int first = 1;
     for (int i = 0; i < LF_MAX_PROCS; i++) {
-        const lf_proc_t *p = &g_shm->procs[i];
+        const lf_proc_t *p = &g_sup->procs[i];
         if (!p->name[0]) continue;
         sb_add(b, "%s{\"i\":%d,\"n\":\"%s\",\"pid\":%d,\"alive\":%u,\"prio\":%u,\"pol\":%u,\"restarts\":%u,\"since\":%llu}",
                first ? "" : ",", i, p->name, p->pid, p->alive, p->prio, p->policy, p->restarts,
@@ -174,20 +175,20 @@ static void json_state(sbuf_t *b, uint64_t *sample_cursor, uint64_t *event_curso
     }
     sb_add(b, "]");
     {
-        int di = g_shm->drug < LF_NDRUGS ? g_shm->drug : 0;
+        int di = g_sup->drug < LF_NDRUGS ? g_sup->drug : 0;
         const lf_drug_t *d = &lf_drugs[di];
-        const lf_ledger_t *L = &g_shm->ledger;
+        const lf_ledger_t *L = &g_sup->ledger;
         sb_add(b, ",\"drug\":{\"i\":%d,\"name\":\"%s\",\"policy\":%d,\"gap_budget\":%.2f,\"over_budget\":%.3f,\"order\":%.2f}",
-               di, d->name, d->policy, d->gap_budget_s, d->over_budget_ml, g_shm->order_rate);
-        sb_add(b, ",\"sup_mode\":%u", g_shm->sup_mode);
+               di, d->name, d->policy, d->gap_budget_s, d->over_budget_ml, g_sup->order_rate);
+        sb_add(b, ",\"sup_mode\":%u", g_sup->sup_mode);
         sb_add(b, ",\"ledger\":{\"gap_s\":%.3f,\"over_ml\":%.4f,\"ep_active\":%u,\"ep_gap_s\":%.3f,\"ep_over_ml\":%.4f,\"total_expected_ml\":%.4f,\"total_delivered_ml\":%.4f}",
                L->gap_s, L->over_ml, L->ep_active, L->ep_gap_s, L->ep_over_ml, L->expected_ml, L->delivered_ml);
-        sb_add(b, ",\"suite\":{\"running\":%u,\"done\":%u,\"total\":%u}", g_shm->suite_running, g_shm->suite_done, g_shm->suite_total);
+        sb_add(b, ",\"suite\":{\"running\":%u,\"done\":%u,\"total\":%u}", g_sup->suite_running, g_sup->suite_done, g_sup->suite_total);
         sb_add(b, ",\"results\":[");
-        uint64_t rh = __atomic_load_n(&g_shm->result_head, __ATOMIC_ACQUIRE);
+        uint64_t rh = __atomic_load_n(&g_sup->result_head, __ATOMIC_ACQUIRE);
         uint64_t rf = rh > 16 ? rh - 16 : 0;
         for (uint64_t i = rf; i < rh; i++) {
-            const lf_result_t *r = &g_shm->results[i % LF_RESULTS];
+            const lf_result_t *r = &g_sup->results[i % LF_RESULTS];
             sb_add(b, "%s[%llu,%u,%u,%u,%.3f,%.4f,%d,%d,%u,%u]", i == rf ? "" : ",", (unsigned long long)r->t_ms, r->fault, r->drug,
                    r->mode, r->gap_s, r->over_ml, r->trip_ms == 0xffffffffu ? -1 : (int)r->trip_ms,
                    r->resume_ms == 0xffffffffu ? -1 : (int)r->resume_ms, r->pass, r->reason);
@@ -228,8 +229,8 @@ static void reply(int fd, int code, const char *ctype, const char *body, size_t 
     char h[256];
     int n = snprintf(h, sizeof(h),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
-                     "Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-                     code, code == 200 ? "OK" : (code == 404 ? "Not Found" : "Bad Request"), ctype, len);
+                     "Connection: close\r\n\r\n",
+                     code, code == 200 ? "OK" : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : "Bad Request")), ctype, len);
     send_all(fd, h, (size_t)n);
     if (len) send_all(fd, body, len);
 }
@@ -302,7 +303,7 @@ static void api_cmd(int fd, const char *q)
     } else if (!strcmp(t, "rate")) {
         c.type = LF_CMD_SET_RATE;
         if (gw_send(LF_GW_SET_RATE, 0, c.value, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }   /* the operator's entry is the order, checked against the drug library */
-        c.value = lf_clampf(c.value, 0.0f, lf_drugs[g_shm->drug < LF_NDRUGS ? g_shm->drug : 0].max_rate_ml_h);
+        c.value = lf_clampf(c.value, 0.0f, lf_drugs[g_sup->drug < LF_NDRUGS ? g_sup->drug : 0].max_rate_ml_h);
     }
     else if (!strcmp(t, "bolus")) c.type = LF_CMD_BOLUS;
     else if (!strcmp(t, "start")) c.type = LF_CMD_START;
@@ -380,8 +381,8 @@ static void *journal_thread(void *arg)
 {
     (void)arg;
     for (;;) {
-        uint64_t h = __atomic_load_n(&g_shm->result_head, __ATOMIC_ACQUIRE);
-        uint64_t j = g_shm->journal_head;
+        uint64_t h = __atomic_load_n(&g_sup->result_head, __ATOMIC_ACQUIRE);
+        uint64_t j = g_sup->journal_head;
         if (h - j > LF_RESULTS) j = h - LF_RESULTS;
         if (j < h) {
             pthread_mutex_lock(&g_jmtx);
@@ -389,7 +390,7 @@ static void *journal_thread(void *arg)
             if (!fp && g_journal != (const char *)JOURNAL_TMP) { g_journal = JOURNAL_TMP; fp = fopen(g_journal, "a"); }
             if (fp) {
                 for (; j < h; j++) {
-                    const lf_result_t *r = &g_shm->results[j % LF_RESULTS];
+                    const lf_result_t *r = &g_sup->results[j % LF_RESULTS];
                     int di = r->drug < LF_NDRUGS ? r->drug : 0;
                     fprintf(fp, "{\"t_ms\":%llu,\"fault\":\"%s\",\"drug\":\"%s\",\"policy\":\"%s\",\"mode\":%u,\"gap_s\":%.3f,\"over_ml\":%.4f,\"trip_ms\":%d,\"resume_ms\":%d,\"pass\":%u,\"reason\":\"%s\"}\n",
                             (unsigned long long)r->t_ms, fault_name(r->fault), lf_drugs[di].name,
@@ -438,12 +439,13 @@ static void api_report(int fd, int csv)
     free(out);
 }
 
-static void api_suite(int fd, const char *q)
+static void api_suite(int fd, const char *q, int post)
 {
     char rs[16] = "";
     qparam(q, "runs", rs, sizeof(rs));
     int rc = 0;
     int32_t res = 0;
+    if (rs[0] && !post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", 20); return; }
     if (rs[0]) {
         lf_fault_t f;
         memset(&f, 0, sizeof(f));
@@ -453,14 +455,14 @@ static void api_suite(int fd, const char *q)
     }
     char out[120];
     int n = snprintf(out, sizeof(out), "{\"ok\":%d,\"running\":%u,\"done\":%u,\"total\":%u}", rc == 0 && res >= 0,
-                     g_shm->suite_running, g_shm->suite_done, g_shm->suite_total);
+                     g_sup->suite_running, g_sup->suite_done, g_sup->suite_total);
     reply(fd, 200, "application/json", out, (size_t)n);
 }
 
 static void api_stream(int fd)
 {
     const char *h = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\n"
-                    "Access-Control-Allow-Origin: *\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n";
+                    "Connection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n";
     if (send_all(fd, h, strlen(h)) != 0) return;
     if (send_all(fd, "retry: 500\n\n", 12) != 0) return;     /* browser reconnects within 0.5 s after a crash */
     uint64_t sc = g_shm->sample_head > 300 ? g_shm->sample_head - 300 : 0;   /* replay 3 s so a fresh page has a trace */
@@ -508,13 +510,17 @@ static void *client(void *arg)
     if (sscanf(req, "%7s %511s", method, url) != 2) goto done;
     char *q = strchr(url, '?');
     if (q) *q++ = 0;
-    if (!strcmp(method, "OPTIONS")) { reply(fd, 200, "text/plain", "", 0); goto done; }
+    if (!strcmp(method, "OPTIONS")) { reply(fd, 405, "text/plain", "", 0); goto done; }
+    int post = !strcmp(method, "POST");
 
     if (!strcmp(url, "/api/stream")) api_stream(fd);
-    else if (!strcmp(url, "/api/cmd")) api_cmd(fd, q ? q : "");
-    else if (!strcmp(url, "/api/fault")) api_fault(fd, q ? q : "");
+    else if (!strcmp(url, "/api/cmd") || !strcmp(url, "/api/fault")) {
+        /* anything that changes the pump is a POST: a link or an image tag on another page cannot trigger it */
+        if (!post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", 20); goto done; }
+        if (!strcmp(url, "/api/cmd")) api_cmd(fd, q ? q : ""); else api_fault(fd, q ? q : "");
+    }
     else if (!strcmp(url, "/api/info")) api_info(fd);
-    else if (!strcmp(url, "/api/suite")) api_suite(fd, q ? q : "");
+    else if (!strcmp(url, "/api/suite")) api_suite(fd, q ? q : "", post);
     else if (!strcmp(url, "/api/report")) api_report(fd, 0);
     else if (!strcmp(url, "/api/report.csv")) api_report(fd, 1);
     else if (!strcmp(url, "/api/health")) reply(fd, 200, "application/json", "{\"ok\":1}", 8);
@@ -531,15 +537,20 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     lf_set_sched(LF_PRIO_GATEWAY, SCHED_RR);
 
-    for (int i = 0; i < 100 && !g_shm; i++) {
-        g_shm = lf_shm_open_ro();
-        if (!g_shm) usleep(50000);
+    for (int i = 0; i < 100 && !(g_shm && g_sup); i++) {
+        if (!g_shm) g_shm = lf_shm_open_ro();
+        if (!g_sup) g_sup = lf_sup_open_ro();
+        if (!(g_shm && g_sup)) usleep(50000);
     }
-    if (!g_shm) { fprintf(stderr, "inf-gateway: no telemetry block\n"); return 1; }
+    if (!g_shm || !g_sup) { fprintf(stderr, "inf-gateway: no telemetry block\n"); return 1; }
 
+    /* still root here: hand the journal directory and file to the gateway user. Through file descriptors opened
+     * with O_NOFOLLOW, so a link planted at either path cannot make root change the owner of another file. */
     mkdir(JOURNAL_DIR, 0755);
-    (void)chown(JOURNAL_DIR, LF_UID_GATEWAY, LF_UID_GATEWAY);       /* still root here: hand the journal over */
-    (void)chown(JOURNAL, LF_UID_GATEWAY, LF_UID_GATEWAY);
+    int dfd = open(JOURNAL_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (dfd >= 0) { (void)fchown(dfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(dfd); }
+    int jfd = open(JOURNAL, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
+    if (jfd >= 0) { (void)fchown(jfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(jfd); }
     /* leave root before any thread or socket exists: the dashboard server cannot reach the valve latch (port 8080 needs no root) */
     if (lf_drop_to(LF_UID_GATEWAY, 0) != 0) return 1;
     {

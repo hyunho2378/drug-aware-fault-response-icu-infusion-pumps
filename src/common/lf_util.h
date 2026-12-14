@@ -8,15 +8,16 @@
 #include "lf_common.h"
 
 uint64_t lf_now_us(void);                       /* CLOCK_MONOTONIC in microseconds */
-lf_shm_t *lf_shm_open(int create);              /* map the telemetry block read write (create: supervisor only) */
-const lf_shm_t *lf_shm_open_ro(void);           /* map the telemetry block read only */
+lf_shm_t *lf_shm_open(int create);              /* controller block, read write (create: supervisor; write: inf-ctl and root) */
+const lf_shm_t *lf_shm_open_ro(void);           /* controller block, read only */
+lf_sup_t *lf_sup_open(int create);              /* supervisor block, read write: inf-safety only */
+const lf_sup_t *lf_sup_open_ro(void);           /* supervisor block, read only */
 void lf_event(lf_shm_t *s, uint16_t code, uint8_t src, int32_t a, int32_t b);
 void lf_set_sched(int prio, int policy);        /* SCHED_FIFO or SCHED_RR for this thread */
-void lf_proc_register(lf_shm_t *s, int idx, const char *name, pid_t pid, int prio, int policy);
+void lf_proc_register(lf_sup_t *s, int idx, const char *name, pid_t pid, int prio, int policy);
 float lf_clampf(float v, float lo, float hi);
 
 #define LF_KEEP_SIGNAL 1
 #define LF_KEEP_PULSE  2
-#define LF_KEEP_SHM    4     /* supplementary group LF_GID_TELEM: may write the telemetry block */
 int      lf_drop_to(int uid, int keep);   /* QNX only: setuid + per-process abilities (LF_KEEP_*) */
 #endif

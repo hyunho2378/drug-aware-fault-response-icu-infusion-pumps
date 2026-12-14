@@ -15,7 +15,7 @@
 #define LF_NAME_SAFETY   "infusion/safety"    /* name_attach() of supervisor   */
 #define LF_NAME_CHAOS    "infusion/chaos"     /* name_attach() of fault injector */
 #define LF_PUMP_PATH     "/dev/infusion/pump" /* resource manager of the pump  */
-#define LF_SHM_NAME      "/infusion_telem"    /* shared telemetry block        */
+#define LF_SHM_NAME      "/infusion_telem"    /* controller output block, owner inf-ctl */
 
 #define LF_FREEFLOW_ML_H   1.0f     /* any flow above this while stopped is free flow */
 
@@ -26,6 +26,7 @@
 #define LF_PRIO_CHAOS    40   /* fault injector, above the hogs so it can always stop them */
 #define LF_PRIO_HOG      30   /* CPU hog used by the fault injector            */
 #define LF_PRIO_GATEWAY  35   /* HTTP server, above the hogs so the dashboard stays reachable */
+#define LF_PRIO_HELPER   54   /* supervisor's spawn helper thread: below the supervisor and the pump model */
 #define LF_PRIO_FAIR      9   /* what the controller gets when "demoted"       */
 
 #define LF_CTL_PERIOD_US 10000      /* controller period: 10 ms (100 Hz)       */
@@ -38,6 +39,7 @@
 #define LF_PULSE_TICK       (_PULSE_CODE_MINAVAIL + 1)
 #define LF_PULSE_HEARTBEAT  (_PULSE_CODE_MINAVAIL + 2)
 #define LF_PULSE_READY      (_PULSE_CODE_MINAVAIL + 3)
+#define LF_PULSE_SPAWNED    (_PULSE_CODE_MINAVAIL + 4)   /* spawn helper to supervisor: a child was started */
 
 /* ---- pump modes and alarms -------------------------------------------- */
 enum { LF_MODE_IDLE = 0, LF_MODE_RUN = 1, LF_MODE_BOLUS = 2, LF_MODE_ALARM = 3, LF_MODE_SAFE = 4 };
@@ -76,9 +78,6 @@ typedef struct {
 #define LF_UID_CTL      2010
 #define LF_UID_GATEWAY  2020
 #define LF_UID_CHAOS    2030
-/* Telemetry block: owner root (the supervisor), group LF_GID_TELEM, mode 0664. The controller and the fault
- * injector carry this group and may write; the dashboard server does not and maps the block read only. */
-#define LF_GID_TELEM    2001
 
 /* devctl codes are built in the source files with __DIOT/__DIOF so that
  * this header stays free of QNX headers (host unit tests include it too). */
@@ -93,7 +92,7 @@ typedef struct {
 
 /* ---- messages to the controller ---------------------------------------- */
 enum { LF_CMD_SET_RATE = 1, LF_CMD_BOLUS, LF_CMD_ACK_ALARM, LF_CMD_SET_SCHED,
-       LF_CMD_STATUS, LF_CMD_START, LF_CMD_STOP, LF_CMD_REFILL, LF_CMD_CORRUPT };
+       LF_CMD_STATUS, LF_CMD_START, LF_CMD_STOP, LF_CMD_REFILL, LF_CMD_CORRUPT, LF_CMD_SCRIBBLE };
 
 typedef struct {
     uint16_t type;
@@ -119,7 +118,8 @@ typedef struct {
  * The dashboard server maps the telemetry block read only. Every change of drug, supervisor mode or order
  * reaches the supervisor as a message; the supervisor checks the sender's user id and the drug library limits
  * before it writes the block. */
-enum { LF_GW_SET_DRUG = 32, LF_GW_SET_MODE, LF_GW_SET_RATE, LF_GW_JOURNAL, LF_GW_RESET };
+enum { LF_GW_SET_DRUG = 32, LF_GW_SET_MODE, LF_GW_SET_RATE, LF_GW_JOURNAL, LF_GW_RESET,
+       LF_CH_EVENT, LF_CH_STORM_RESET, LF_CH_SUITE };   /* the last three: only the fault injector may send them */
 typedef struct {
     uint16_t type;
     uint16_t pad;
@@ -140,7 +140,14 @@ typedef struct {
 } lf_fault_t;
 
 /* ---- telemetry block ----------------------------------------------------- */
+/* Two shared blocks with two owners.
+ *  lf_sup_t  "/infusion_sup":   written only by inf-safety (root, mode 0644). Everything the supervisor decides:
+ *                               drug, supervisor mode, order, process table, hold, repeated-fault cap, ledger.
+ *                               All other processes map it read only and ask for a change with a message.
+ *  lf_shm_t  "/infusion_telem": the controller's output. Owner inf-ctl (mode 0644), the supervisor (root) also
+ *                               writes events into it; the dashboard server and the fault injector map it read only. */
 #define LF_MAGIC    0x494e4634u
+#define LF_SUP_NAME "/infusion_sup"
 #define LF_RING     1024            /* 10.24 s of history at 100 Hz          */
 #define LF_EVRING   256
 #define LF_MAX_PROCS 6
@@ -218,44 +225,48 @@ typedef struct {
     lf_sample_t samples[LF_RING];
     volatile uint64_t event_head;
     lf_event_t events[LF_EVRING];
-    lf_proc_t  procs[LF_MAX_PROCS];
     lf_ctl_state_t ctl;
     /* statistics owned by the controller */
     uint32_t deadline_misses, jitter_misses;
     uint32_t cycles_total;
-    /* statistics owned by the supervisor */
+    volatile uint32_t ack_gen;      /* hold generation the nurse acknowledged: only a hold the
+                                       controller has already shown can be acknowledged */
+} lf_shm_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t boot_us;
+    lf_proc_t  procs[LF_MAX_PROCS];
     uint32_t trips;
     uint32_t last_trip_us;          /* detection to valve closed             */
     uint32_t last_recover_ms;       /* detection to latch released           */
     uint32_t hb_last_gap_us;
+    volatile uint32_t stalls;       /* machine stalls the supervisor discounted (emulation) */
 
     /* ---- drug-aware fault response ---- */
-    volatile uint8_t sup_mode;      /* LF_SUP_*, written by gateway            */
+    volatile uint8_t sup_mode;      /* LF_SUP_*                                */
     volatile uint8_t drug;          /* index into lf_drugs[]                   */
     uint8_t  pad2[2];
     volatile float order_rate;      /* prescribed rate mL/h (the order)        */
-    lf_ledger_t ledger;             /* owned by inf-safety                      */
+    lf_ledger_t ledger;
     volatile uint64_t result_head;  /* results ever written                    */
     lf_result_t results[LF_RESULTS];
     volatile uint64_t journal_head; /* results already appended to the journal by the gateway */
-    volatile uint32_t suite_running, suite_done, suite_total;
+    volatile uint32_t suite_running, suite_done, suite_total;   /* reported by the fault injector over a message */
 
-    /* ---- operator hold, owned by inf-safety; the controller only reads it ---- */
+    /* ---- operator hold; the controller only reads it ---- */
     volatile uint8_t  sup_hold;     /* 1: valve latched until a nurse acknowledges     */
     volatile uint8_t  sup_alarm;    /* alarm code the controller must show while held  */
     uint8_t  pad3[2];
-    volatile uint32_t sup_hold_gen; /* bumped by inf-safety for every new hold          */
-    volatile uint32_t rate_fix_seq; /* bumped by inf-safety: controller reloads the order */
-    /* ---- owned by the controller ---- */
-    volatile uint32_t stalls;       /* machine stalls the supervisor discounted (emulation) */
-    volatile uint32_t ack_gen;      /* hold generation the nurse acknowledged: only a hold the
-                                       controller has already shown can be acknowledged */
-    /* ---- repeated-fault cap, owned by inf-safety ---- */
+    volatile uint32_t sup_hold_gen; /* bumped for every new hold                        */
+    volatile uint32_t rate_fix_seq; /* bumped: controller reloads the order             */
+    /* ---- repeated-fault cap ---- */
     volatile uint8_t  storm;        /* 1: repeated faults, every drug is held until acknowledged */
     uint8_t  pad4[3];
     volatile uint32_t storm_count;  /* times the cap fired                              */
     volatile uint32_t storm_reset_seq; /* test harness: each suite run is an independent fault */
     volatile uint32_t shm_bad;      /* controller blocks that failed the CRC check      */
-} lf_shm_t;
+} lf_sup_t;
 
 #endif

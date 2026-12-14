@@ -74,6 +74,7 @@ uint8_t lf_ledger_reason(int drug, int fault, float gap_s, float over_ml, uint32
 int     lf_trip_holds(int sup_mode, int drug);
 /* ack_accept: the supervisor takes an acknowledge only for the hold that is open now (gen == hold_gen) and only
  * while the controller is healthy (state 0). bolus_rate: rate of a running bolus, 0 when the drug has none. */
+int     lf_hold_new_gen(int hold, int resume_ok);
 int     lf_ack_accept(int hold, int state, uint32_t gen, uint32_t hold_gen);
 float   lf_bolus_rate(int drug);
 int     lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen);

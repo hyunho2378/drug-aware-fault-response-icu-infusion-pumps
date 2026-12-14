@@ -350,8 +350,38 @@ static void test_audit_fixes(void)
     CHECK(u.ended == 1 && u.res.pass == 0 && u.res.reason == LF_RS_TIMING_TRIP, "SPURIOUS: a watchdog trip during an occlusion scores as timing trip");
 }
 
+/* hold generation across a trip: a RESUME drug with an open hold (repeated-fault or over-rate hold) */
+typedef struct { int hold; uint32_t gen, ack; } hm_t;
+static void hm_trip(hm_t *m, int resume_ok, int fixed)
+{
+    if (fixed ? lf_hold_new_gen(m->hold, resume_ok) : !resume_ok) { m->ack = 0; m->gen++; if (!m->gen) m->gen = 1; m->hold = 1; }
+}
+static void test_hold_generation(void)
+{
+    for (int fixed = 0; fixed <= 1; fixed++) {
+        hm_t m = { 1, 5, 0 };
+        CHECK(lf_ack_accept(m.hold, 0, 5, m.gen) == 1, "GEN: ack of the open hold is accepted while healthy");
+        m.ack = 5;                                    /* accepted, release is one tick away */
+        hm_trip(&m, 1, fixed);                        /* controller dies or the dead-man fires in that tick */
+        int leak = lf_hold_may_release(m.hold, 0, m.ack, m.gen);
+        if (fixed) CHECK(leak == 0, "GEN: a trip during an open hold voids an earlier acknowledge (RESUME drug)");
+        else CHECK(leak == 1, "GEN: old rule reproduced: the valve would open without the nurse seeing the trip");
+        if (fixed) CHECK(m.gen == 6, "GEN: the trip started generation 6 (%u)", m.gen);
+    }
+    CHECK(lf_ack_accept(1, 0, 0, 0) == 0, "GEN: generation 0 is never accepted");
+    CHECK(lf_ack_accept(1, 1, 3, 3) == 0, "GEN: no acknowledge while the controller is recovering");
+    CHECK(lf_hold_new_gen(0, 1) == 0, "GEN: a RESUME trip without a hold opens none");
+    CHECK(lf_hold_new_gen(0, 0) == 1, "GEN: a HOLD trip opens one");
+    /* the rogue_latch evidence is per episode: opening a new one clears the old flag */
+    sim_t s; sim_init(&s, INSULIN, LF_SUP_DRUG, 0.0);
+    lf_ledger_note_block(&s.c);
+    lf_ledger_ep_start(&s.c, &s.L, LF_FAULT_ROGUE_LATCH, s.in.now_us, INSULIN, LF_SUP_DRUG);
+    CHECK(s.c.ep_block == 0, "GEN: block evidence of an earlier episode does not count for the next");
+}
+
 int main(void)
 {
+    test_hold_generation();
     test_resume_pass();
     test_hold_latched();
     test_timeout_fail();

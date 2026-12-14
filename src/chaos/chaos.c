@@ -29,7 +29,34 @@
 /* used only by the rogue_latch fault, to show that the pump driver refuses it from this process */
 #define LF_DCMD_LATCH   __DIOT(_DCMD_MISC, LF_DCMD_LATCH_NR, uint8_t)
 
-static lf_shm_t *g_shm;
+static const lf_shm_t *g_shm;      /* the controller's samples, read only */
+static const lf_sup_t *g_sup;      /* the supervisor's block, read only: the injector asks it by message */
+static int g_suite_done_local, g_suite_total_local;
+
+/* one request to the supervisor; it checks that the sender is this process before it acts */
+static int sup_send(uint16_t type, uint32_t u, uint64_t h)
+{
+    static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;
+    lf_gw_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.type = type; msg.u = u; msg.h = h;
+    pthread_mutex_lock(&m);
+    int coid = name_open(LF_NAME_SAFETY, 0);
+    int rc = coid < 0 ? -1 : MsgSend(coid, &msg, sizeof(msg), NULL, 0);
+    if (coid >= 0) name_close(coid);
+    pthread_mutex_unlock(&m);
+    return rc < 0 ? -1 : 0;
+}
+
+static void ch_event(uint16_t code, int32_t a, int32_t b)
+{
+    sup_send(LF_CH_EVENT, code, (uint64_t)(uint32_t)a | ((uint64_t)(uint32_t)b << 32));
+}
+
+static void suite_report(int running)
+{
+    sup_send(LF_CH_SUITE, (uint32_t)running, (uint64_t)(uint32_t)g_suite_done_local | ((uint64_t)(uint32_t)g_suite_total_local << 32));
+}
 static volatile int g_hog_run;
 static int g_pump_fd = -1;
 
@@ -55,12 +82,12 @@ static void *hog_timer(void *arg)
     int made = 0;
     for (int i = 0; i < n; i++)
         if (pthread_create(&th[made], NULL, hog, NULL) == 0) made++;
-    lf_event(g_shm, LF_EV_HOG_START, LF_P_CHAOS, made, secs);
+    ch_event(LF_EV_HOG_START, made, secs);
     sleep(secs);
     g_hog_run = 0;
     for (int i = 0; i < made; i++)
         pthread_join(th[i], NULL);
-    lf_event(g_shm, LF_EV_HOG_STOP, LF_P_CHAOS, 0, 0);
+    ch_event(LF_EV_HOG_STOP, 0, 0);
     return NULL;
 }
 
@@ -81,19 +108,19 @@ static int rogue_latch(void)
 {
     int fd = open(LF_PUMP_PATH, O_RDWR);
     if (fd < 0) {
-        lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CHAOS, errno, 0);
+        ch_event(LF_EV_POLICY_BLOCK, errno, 0);
         return 0;
     }
     uint8_t v = 1;
     int rc = devctl(fd, LF_DCMD_LATCH, &v, sizeof(v), NULL);
     close(fd);
     if (rc == EPERM || rc == EACCES) {
-        lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CHAOS, rc, 1);
+        ch_event(LF_EV_POLICY_BLOCK, rc, 1);
         printf("inf-chaos: rogue latch refused by the pump driver (%s)\n", strerror(rc));
         fflush(stdout);
         return 0;
     }
-    lf_event(g_shm, LF_EV_POLICY_HOLE, LF_P_CHAOS, rc, 1);   /* must never happen */
+    ch_event(LF_EV_POLICY_HOLE, rc, 1);   /* must never happen */
     printf("inf-chaos: rogue latch NOT refused (rc %d)\n", rc);
     fflush(stdout);
     return -EACCES;
@@ -120,7 +147,7 @@ static volatile int g_suite_runs;
 static int wait_episode(uint64_t head0, int max_ms)
 {
     for (int ms = 0; ms < max_ms; ms += 50) {
-        if (g_shm->result_head > head0) return 0;
+        if (g_sup->result_head > head0) return 0;
         usleep(50000);
     }
     return -1;
@@ -134,12 +161,12 @@ static int latched_now(void)
 
 static void baseline(void)
 {
-    g_shm->storm_reset_seq++;          /* each run is an independent fault: the repeated-fault cap starts over */
+    sup_send(LF_CH_STORM_RESET, 0, 0);  /* each run is an independent fault: the repeated-fault cap starts over */
     ctl_cmd(LF_CMD_ACK_ALARM, 0);
-    ctl_cmd(LF_CMD_SET_RATE, g_shm->order_rate);
+    ctl_cmd(LF_CMD_SET_RATE, g_sup->order_rate);
     ctl_cmd(LF_CMD_START, 0);
     /* every run starts from the same state: no hold open and the valve open, whatever mode is running */
-    for (int w = 0; w < 400 && (g_shm->sup_hold || latched_now()); w++) {
+    for (int w = 0; w < 400 && (g_sup->sup_hold || latched_now()); w++) {
         if (w % 20 == 19) { ctl_cmd(LF_CMD_ACK_ALARM, 0); ctl_cmd(LF_CMD_START, 0); }
         usleep(50000);
     }
@@ -154,15 +181,16 @@ static void *suite(void *arg)
                                   LF_FAULT_KILL_SAFETY, LF_FAULT_ROGUE_LATCH };
     int n = (int)(intptr_t)arg;
     int nf = (int)(sizeof(faults) / sizeof(faults[0]));
-    g_shm->suite_total = (uint32_t)(n * nf);
-    g_shm->suite_done = 0;
-    for (int k = 0; k < nf && g_shm->suite_running; k++) {
-        for (int i = 0; i < n && g_shm->suite_running; i++) {
+    g_suite_total_local = n * nf;
+    g_suite_done_local = 0;
+    suite_report(1);
+    for (int k = 0; k < nf && g_sup->suite_running; k++) {
+        for (int i = 0; i < n && g_sup->suite_running; i++) {
             baseline();
             /* settle: no open episode and 2.5 s of normal running */
-            for (int w = 0; w < 200 && g_shm->ledger.ep_active; w++) usleep(50000);
+            for (int w = 0; w < 200 && g_sup->ledger.ep_active; w++) usleep(50000);
             usleep(2500000);
-            uint64_t h0 = g_shm->result_head;
+            uint64_t h0 = g_sup->result_head;
             lf_fault_t f;
             memset(&f, 0, sizeof(f));
             f.type = (uint16_t)faults[k];
@@ -170,11 +198,11 @@ static void *suite(void *arg)
             apply(&f);
             if (f.type == LF_FAULT_OCCLUDE || f.type == LF_FAULT_BOUNCE || f.type == LF_FAULT_HANG_CTL) {
                 /* a mode that raises the alarm gets the same 3 s scripted response as a kink; with no alarm (mode None) the wrong rate stays 9 s */
-                usleep(f.type == LF_FAULT_BOUNCE && g_shm->sup_mode == LF_SUP_NONE ? 9000000 : 3000000);
+                usleep(f.type == LF_FAULT_BOUNCE && g_sup->sup_mode == LF_SUP_NONE ? 9000000 : 3000000);
                 if (f.type == LF_FAULT_OCCLUDE) { set_occlusion(0); usleep(1000000); }   /* nurse frees the line, pressure falls */
-                if (f.type == LF_FAULT_BOUNCE) ctl_cmd(LF_CMD_SET_RATE, g_shm->order_rate); /* nurse re-enters the rate */
+                if (f.type == LF_FAULT_BOUNCE) ctl_cmd(LF_CMD_SET_RATE, g_sup->order_rate); /* nurse re-enters the rate */
                 if (f.type == LF_FAULT_HANG_CTL) {                                        /* unsupervised: nobody wakes it */
-                    int pid = g_shm->procs[LF_P_CTL].pid;
+                    int pid = g_sup->procs[LF_P_CTL].pid;
                     if (pid > 0) kill(pid, SIGCONT);
                 }
             } else {
@@ -183,41 +211,37 @@ static void *suite(void *arg)
             ctl_cmd(LF_CMD_ACK_ALARM, 0);                                                /* nurse acknowledges */
             ctl_cmd(LF_CMD_START, 0);
             wait_episode(h0, 30000);
-            g_shm->suite_done++;
+            g_suite_done_local++;
+            suite_report(1);
         }
     }
     baseline();
-    g_shm->suite_running = 0;
+    suite_report(0);
     return NULL;
 }
 
 static int apply(const lf_fault_t *f)
 {
     int pid;
-    lf_event(g_shm, LF_EV_FAULT, LF_P_CHAOS, f->type, f->arg);
+    ch_event(LF_EV_FAULT, f->type, f->arg);
     switch (f->type) {
     case LF_FAULT_KILL_CTL:
-        pid = g_shm->procs[LF_P_CTL].pid;
+        pid = g_sup->procs[LF_P_CTL].pid;
         return pid > 0 ? kill(pid, SIGKILL) : -1;
     case LF_FAULT_HANG_CTL:
-        pid = g_shm->procs[LF_P_CTL].pid;
+        pid = g_sup->procs[LF_P_CTL].pid;
         return pid > 0 ? kill(pid, SIGSTOP) : -1;
     case LF_FAULT_KILL_GATEWAY:
-        pid = g_shm->procs[LF_P_GATEWAY].pid;
+        pid = g_sup->procs[LF_P_GATEWAY].pid;
         return pid > 0 ? kill(pid, SIGKILL) : -1;
     case LF_FAULT_KILL_SAFETY:
-        pid = g_shm->procs[LF_P_SAFETY].pid;
+        pid = g_sup->procs[LF_P_SAFETY].pid;
         return pid > 0 ? kill(pid, SIGKILL) : -1;
     case LF_FAULT_ROGUE_LATCH:
         return rogue_latch();
     case LF_FAULT_CORRUPT_STATE:
-        /* a controller bug scribbles over its own state, then the controller dies of it */
-        pid = g_shm->procs[LF_P_CTL].pid;
-        if (pid <= 0) return -1;
-        kill(pid, SIGSTOP);
-        g_shm->ctl.integ = 512.0f;
-        g_shm->ctl.rate_set = g_shm->order_rate * 37.0f;
-        return kill(pid, SIGKILL);
+        /* a controller bug scribbles over its own state, then the controller dies of it: the controller does it itself on request */
+        return ctl_cmd(LF_CMD_SCRIBBLE, 0);
     case LF_FAULT_CPU_HOG: {
         if (g_hog_run) return -EBUSY;
         pthread_t t;
@@ -234,18 +258,18 @@ static int apply(const lf_fault_t *f)
         return set_occlusion(0);
     case LF_FAULT_BOUNCE:
         /* key bounce: the controller's command register gets ten times the order (FDA example 10 -> 100 mL/h) */
-        return ctl_cmd(LF_CMD_CORRUPT, g_shm->order_rate * 10.0f);
+        return ctl_cmd(LF_CMD_CORRUPT, g_sup->order_rate * 10.0f);
     case LF_FAULT_SUITE: {
-        if (f->arg <= 0) { g_shm->suite_running = 0; return 0; }    /* arg 0 stops a running suite */
-        if (g_shm->suite_running) return -EBUSY;
-        g_shm->suite_running = 1;
+        if (f->arg <= 0) { suite_report(0); return 0; }              /* arg 0 stops a running suite */
+        if (g_sup->suite_running) return -EBUSY;
+        suite_report(1);
         pthread_t t;
         pthread_attr_t a;
         pthread_attr_init(&a);
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
         int n = f->arg > 100 ? 100 : f->arg;
         int rc = pthread_create(&t, &a, suite, (void *)(intptr_t)n);
-        if (rc != 0) g_shm->suite_running = 0;
+        if (rc != 0) suite_report(0);
         return rc;
     }
     default:
@@ -257,12 +281,12 @@ int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
     lf_set_sched(LF_PRIO_CHAOS, SCHED_FIFO);
-    g_shm = NULL;
-    for (int i = 0; i < 100 && !g_shm; i++) {
-        g_shm = lf_shm_open(0);
-        if (!g_shm) usleep(50000);
+    for (int i = 0; i < 100 && !(g_shm && g_sup); i++) {
+        if (!g_shm) g_shm = lf_shm_open_ro();
+        if (!g_sup) g_sup = lf_sup_open_ro();
+        if (!(g_shm && g_sup)) usleep(50000);
     }
-    if (!g_shm) { fprintf(stderr, "inf-chaos: no telemetry block\n"); return 1; }
+    if (!g_shm || !g_sup) { fprintf(stderr, "inf-chaos: no telemetry block\n"); return 1; }
 
     /* fixed priority: a request from the gateway (35) must not lower the injector below its own 40 */
     int chid = ChannelCreate(_NTO_CHF_DISCONNECT | _NTO_CHF_COID_DISCONNECT | _NTO_CHF_UNBLOCK | _NTO_CHF_FIXED_PRIORITY);
@@ -271,7 +295,7 @@ int main(void)
     name_attach_t *att = name_attach(dpp, LF_NAME_CHAOS, 0);
     if (!att) { perror("inf-chaos: name_attach"); return 1; }
     /* not root from here on: it may still signal other processes (that is its job) but not latch the valve */
-    if (lf_drop_to(LF_UID_CHAOS, LF_KEEP_SIGNAL | LF_KEEP_SHM) != 0) return 1;
+    if (lf_drop_to(LF_UID_CHAOS, LF_KEEP_SIGNAL) != 0) return 1;
     printf("inf-chaos: ready\n");
     fflush(stdout);
 
@@ -286,7 +310,7 @@ int main(void)
         {   /* only the dashboard server may ask for a fault */
             struct _client_info ci;
             if (ConnectClientInfo(info.scoid, &ci, 0) != 0 || ci.cred.euid != LF_UID_GATEWAY) {
-                lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_CHAOS, EPERM, 5);
+                ch_event(LF_EV_POLICY_BLOCK, EPERM, 5);
                 MsgError(rcvid, EPERM);
                 continue;
             }
