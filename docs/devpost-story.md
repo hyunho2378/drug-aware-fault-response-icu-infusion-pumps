@@ -26,7 +26,7 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 
 - Five QNX processes in C: supervisor (priority 58), pump hardware model as a resource manager at `/dev/infusion/pump` (56), flow controller (50), fault injector (40), HTTP gateway (35).
 - Heartbeats and timer ticks are pulses with explicit priorities. The supervisor, pump and fault injector use `_NTO_CHF_FIXED_PRIORITY` channels, so a starved client cannot lower the watchdog's priority.
-- The valve has one writer: one devctl code per actuator, and only the supervisor sends LATCH.
+- The valve has one writer: one devctl code per actuator, only the supervisor sends LATCH, and the pump driver has no root exception for the motor, the tube kink or the refill.
 - Shared memory carries telemetry and the ledger, published with release/acquire ordering.
 - The supervisor starts and restarts every process with `spawn()` and `waitpid()`, and logs to slog2 with `slog2_register()` and `slog2f()`.
 - System Launch and Monitor (`slm`) restarts the supervisor itself. The restarted instance adopts the running processes from shared memory.

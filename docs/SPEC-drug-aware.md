@@ -11,7 +11,7 @@ Core rule: when pump software fails, the safe state depends on the drug. Each dr
 | 1 | Epinephrine | 5 | 180 | 1.0 | 0.10 | RESUME | 1.5 |
 | 2 | Epoprostenol | 2 | 300 | 1.0 | 0.05 | RESUME | 1.5 |
 | 3 | Insulin | 3 | 300 | 30.0 | 0.05 | HOLD | 1.3 |
-| 4 | Dexmedetomidine | 10 | 120 | 30.0 | 0.20 | HOLD | 1.3 |
+| 4 | Dexmedetomidine | 10 | 360 | 30.0 | 0.20 | HOLD | 1.3 |
 
 Policy RESUME = latch valve, restart controller, release latch automatically once the controller is READY, continue at the ordered rate.
 Policy HOLD = latch valve, restart controller, keep valve latched until operator ack (alarm WATCHDOG).
@@ -35,7 +35,7 @@ Budgets are team targets; keep them in one table.
 - gap: accumulate dt while intended and measured delivery rate < 50% of order.
 - over: accumulate max(0, delivered_step - order_step) while intended (and any delivery while not intended).
 - Episode: starts at a fault event or trip; ends when flow has been within 20% of order for 2 s (RESUME) or on ack (HOLD), or after 30 s timeout. On end, write result: {fault, drug, mode, gap_s, over_ml, trip_ms, resume_ms, pass}. pass = gap_s <= drug gap budget AND over_ml <= drug over budget, except HOLD drugs where gap is expected: pass for HOLD = over_ml <= budget AND valve latched within 100 ms.
-- Keep last 64 results in shm ring `results[]`; gateway appends each new result as one JSON line to /data/infusion/journal.jsonl.
+- Keep last 64 results in shm ring `results[]`; gateway appends each new result as one JSON line to /data/infusion/var/journal.jsonl.
 
 ## New fault (lf-chaos)
 
@@ -61,7 +61,7 @@ policy: 0 RESUME, 1 HOLD. fault codes: 1 kill_ctl, 2 hang_ctl, 3 cpu_hog, 4 kill
 
 ## Experiment
 
-tests/fault_suite.sh: from the Lima host via curl to 127.0.0.1:8080, for modes {0,1,2} x drugs {0,3} x faults {kill_ctl, hang_ctl, cpu_hog, kill_gateway, occlude, bounce} x N=20. Raw journal and a summary table (pass count, median gap, max over) go to docs/proof/.
+tests/fault_suite.sh: from the Lima host via curl to 127.0.0.1:8080, for modes {0,1,2} x drugs {0,3} x faults {kill_ctl, hang_ctl, cpu_hog, kill_gateway, occlude, bounce, kill_safety, rogue_latch} x N=20. Raw journal and a summary table (pass count, median gap, max over) go to docs/proof/.
 Only our own software is measured. No QNX kernel/IPC benchmark numbers, no OS comparison.
 
 ## Changes (backend implementation, 2026-12-13)
@@ -69,13 +69,13 @@ Only our own software is measured. No QNX kernel/IPC benchmark numbers, no OS co
 1. Rate cap response follows the drug policy. RESUME drugs: valve closed, the order is written back into the controller command, valve reopens after 200 ms, no alarm. HOLD drugs: valve closed, alarm OVERRATE (4), pump holds until ack. Reason: holding a vasopressor after a corrected command would turn a 0.004 mL error into a gap above its 1 s budget.
 2. Ledger tick is 5 ms (the supervisor's own tick), measured rate uses a 50 ms window; the recovery band (within 20% of order) uses a 0.5 s average so pump ripple does not reset it.
 3. Over-delivery is the episode's net excess, max over the episode of (delivered minus expected since episode start), not a sum of positive steps. A per-step sum counts normal pump ripple as overdose.
-4. Episode ends after 2 s in the recovery band (min age 0.5 s) or a 10 s timeout (30 s made the 720-run experiment too long). HOLD episodes end after the operator ack when flow is back in band.
+4. Episode ends after 2 s in the recovery band (min age 0.5 s) or a 20 s timeout (v7; the unsupervised key bounce waits 9 s, which a 10 s timeout cut off). HOLD episodes end after the operator ack when flow is back in band.
 5. HOLD pass rule: over_ml <= budget, and for kill_ctl or hang_ctl the valve must close within 100 ms of the fault (trip_ms <= 100). Faults that do not stop the controller (cpu_hog, kill_gateway, occlude, bounce) only need the over budget. RESUME pass: gap_s <= budget and over_ml <= budget.
 6. The suite runs inside lf-chaos (fault LF_FAULT_SUITE, arg = N), because kill_gateway would kill a gateway thread. /api/suite?runs=N starts it, GET /api/suite reads progress, stream field "suite" also shows it. Per run: baseline (ack, rate = order, start), 2.5 s settle, fault, 3 s, scripted nurse action (occlude after 3 s: free the line then 1 s; bounce after 9 s: re-enter the order, because a wrong entry is not seen at once; hang_ctl: SIGCONT for the unsupervised arm), ack + start, wait for the episode result (15 s max).
 7. cpu_hog in the suite runs 3 s. Mode NONE: a dead controller is restarted without touching the valve, a frozen one is not detected.
 8. Drug-aware mode adds an early no-flow event (LF_EV_NOFLOW) once the gap budget is used up; a 5 mL/h line kinked for 3 s never reaches the 110 kPa pressure alarm.
 9. Plant occlusion model: a kinked line stores the pushed volume in the tube (compliance 0.0001 mL per kPa) and releases it as a bolus over about 0.2 s when freed; the rate cap catches that bolus in drug-aware mode.
-10. Extra stream fields: ledger.total_delivered_ml, suite. Journal falls back to /tmp/journal.jsonl when /data/infusion is not writable. Result trip_ms/resume_ms are -1 when the event did not happen.
+10. Extra stream fields: ledger.total_delivered_ml, suite. The journal lives in /data/infusion/var, owned by the gateway uid. Result trip_ms/resume_ms are -1 when the event did not happen.
 
 ## Changes after the independent review (v2, 2026-12-13)
 
@@ -86,7 +86,7 @@ Only our own software is measured. No QNX kernel/IPC benchmark numbers, no OS co
 15. Volumes are double (pump state, ledger). At 2 mL/h a 5 ms step is 2.8e-6 mL, below float resolution once the counter passes 16 mL.
 16. Rate cap: limit = order x cap while infusing, 1.2 x bolus rate during an operator bolus, 1 mL/h while stopped (free flow). The +0.5 mL/h slack is gone. A 0.6 s grace follows a legitimate change of order, bolus or run state (motor lag); three ticks under the limit are needed to clear the 100 ms timer.
 17. Ledger moved to src/common/lf_ledger.c (no QNX headers) and is unit tested on the host (tests/host/test_ledger.c, `make test`). Over-delivery is the running excess over the order floored at 0, so a gap never banks credit against a later bolus (supersedes change 3). Refill resets the whole rate window. Drug and mode are taken at the start of the episode. The 2 s back-in-band timer restarts with every episode.
-18. Timeout: a RESUME episode that is not back in band 10 s after the fault fails. A HOLD episode still held at 10 s passes if over-delivery is in budget (holding is the safe state); after the acknowledge the pump gets its own 10 s to get back in band, otherwise it fails.
+18. Timeout (20 s since v7; it was 10 s): a RESUME episode that is not back in band 20 s after the fault fails. A HOLD episode still held at 20 s passes if over-delivery is in budget (holding is the safe state); after the acknowledge the pump gets its own 20 s to get back in band, otherwise it fails.
 19. Shared memory publication: events reserve a slot, fill it and publish a per-slot sequence with release order; readers stop at an unpublished slot. Sample and result heads are stored with release order and read with acquire order.
 20. Fixed-priority channels for the pump driver and the fault injector (the supervisor had one already). The controller channel keeps priority inheritance on purpose: the demoted-controller experiment depends on it.
 21. Names: processes inf-plant, inf-ctl, inf-safety, inf-gateway, inf-chaos; names infusion/ctl, infusion/safety, infusion/chaos; device /dev/infusion/pump; shared memory /infusion_telem; files under /data/infusion.
@@ -110,11 +110,11 @@ Only our own software is measured. No QNX kernel/IPC benchmark numbers, no OS co
 33. Supervisor restart: QNX slm (`/data/infusion/slm.xml`, `-r restart -R 60/min -b 0`) starts inf-safety and restarts it when it dies. The new instance finds the shared block with a dead supervisor pid, adopts the running processes (polled with `kill(pid, 0)` because they are no longer its children), opens a fault episode at the injected kill, and applies the drug rule when the dead-man fired: RESUME reopens, HOLD stays shut for a nurse. Event `SUP_ADOPT` (24). Fault `kill_safety` (10). The controller reconnects its heartbeat when the old supervisor channel disappears.
 34. A supervisor frozen long enough for the dead-man (seen with SIGSTOP) is handled the same way when it runs again: HOLD drugs are held, RESUME drugs reopen.
 35. Machine stall compensation: under QEMU the whole guest sometimes pauses for 40 to 70 ms. A periodic task (pump step, supervisor tick) that arrives more than 10 ms late means the machine stalled, so neither the dead-man nor the heartbeat watchdog counts that time. Counted in `stat.stalls`.
-36. Result `reason` (`lf_result_t.reason`, stream index 9, journal and CSV column): gap_over, over_over, latch_slow, timeout, timing_trip. kill_safety follows the 100 ms latch rule only when the dead-man actually fired; a supervisor back before the dead-man never left the pump unsupervised.
+36. Result `reason` (`lf_result_t.reason`, stream index 9, journal and CSV column): gap_over, over_over, latch_slow, timeout, timing_trip, policy_hole. kill_safety follows the 100 ms latch rule for HOLD drugs in every case: a valve that never closed fails. A watchdog or dead-man trip during an occlusion, key bounce, gateway kill or rogue latch scores as timing_trip, and a rogue latch passes only when the pump driver's refusal (a policy block event) was seen.
 
 ### Changes 37 to 41 (third independent review, 2026-12-13)
 
-37. The hold decision lives inside inf-safety (`g_hold`, `g_hold_gen`, `g_ack_gen`). `sup_hold`, `sup_hold_gen` and `ack_gen` in shared memory are display copies; writing them changes nothing. An acknowledge is a QNX message (`lf_ack_t`) from inf-ctl to the supervisor channel, accepted only when the kernel reports the sender as euid 0 or uid 2010; any other sender gets EPERM and a `POLICY_BLOCK` event. A restarted supervisor keeps the hold and its generation and needs a new acknowledge. The drug and supervision mode remain shared-memory fields written by the controller; moving them behind the same message is open.
+37. The hold decision lives inside inf-safety (`g_hold`, `g_hold_gen`, `g_ack_gen`). `sup_hold`, `sup_hold_gen` and `ack_gen` in shared memory are display copies; writing them changes nothing. An acknowledge is a QNX message (`lf_ack_t`) from inf-ctl to the supervisor channel, accepted only when the kernel reports the sender as uid 2010 (the controller; no root exception), and only when a hold is open, the controller is healthy and the message carries the generation of that hold (any other message gets EPERM or EBUSY and a `POLICY_BLOCK` event). A new generation starts at every hold, when the controller dies again while recovering, and when a restarted supervisor adopts an open hold. The controller sets the display flag `ack_gen` only after the supervisor accepted, and clears its alarm only then. A restarted supervisor keeps the hold and its generation and needs a new acknowledge. The drug and supervision mode remain shared-memory fields written by the controller; moving them behind the same message is open.
 38. The pump starts with the valve latched; the supervisor's first latch command opens it and arms the dead-man.
 39. A restarted supervisor that finds the valve shut, or cannot read the pump, keeps it shut and treats the controller as recovering: READY and 5 clean heartbeats before a RESUME drug reopens; HOLD drugs and STOP mode wait for a nurse. A dead-man always starts a new hold generation for HOLD drugs, and a hold is cleared in the supervisor before the valve opens, so a restart in between keeps the valve shut. The event scan on adopt checks each slot's sequence number and reads the clock after the pump poll.
 40. When the controller finishes recovering while the drug or mode has changed to HOLD, the valve stays latched and a new hold starts. A trip that kills an adopted controller waits up to 100 ms for it to disappear before starting a new one. slm runs at priority 57 so CPU hogs cannot delay a supervisor restart. `setgroups(0, NULL)` is called before the user switch.

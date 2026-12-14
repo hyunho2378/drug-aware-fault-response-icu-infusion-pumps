@@ -106,12 +106,12 @@ Give the supervisor its own clock: a POSIX timer that delivers a pulse at the su
 
 ## Step 4 (4 min): heartbeat from the controller
 
-At the end of every 10 ms control step the controller sends a pulse. Pass the priority explicitly so the pulse never carries a demoted sender's priority. [`src/ctl/ctl.c`](../src/ctl/ctl.c):
+At the end of every 10 ms control step the controller sends a pulse. Send it at the controller's own priority (-1): a non-root process may not raise a pulse above itself. The supervisor's channel is created with `_NTO_CHF_FIXED_PRIORITY`, so the thread that receives the pulse runs at 58 whoever sends it. [`src/ctl/ctl.c`](../src/ctl/ctl.c):
 
 ```c
     /* heartbeat to the supervisor, carrying a sequence number */
     if (g_safety_coid >= 0)
-        MsgSendPulse(g_safety_coid, LF_PRIO_SAFETY, LF_PULSE_HEARTBEAT, ++g_hb_seq);
+        MsgSendPulse(g_safety_coid, -1, LF_PULSE_HEARTBEAT, ++g_hb_seq);   /* -1: the sender's own priority */
 ```
 
 The controller's own tick is a timer pulse too, with the controller's priority set on the pulse:
@@ -230,6 +230,6 @@ curl "$B/api/report.csv"                          # one scored row per fault
 
 ## Where to go next
 
-- Run the full comparison: `tests/fault_suite.sh 20` (3 supervisor modes x 2 drugs x 6 faults).
+- Run the full comparison: `tests/fault_suite.sh 20` (3 supervisor modes x 2 drugs x 8 faults).
 - Add a drug: one row in `lf_drugs.h` and the same row in `ui/src/lib/drugs.js`.
 - Read [DESIGN.md](DESIGN.md) for the rate cap and the dose ledger.

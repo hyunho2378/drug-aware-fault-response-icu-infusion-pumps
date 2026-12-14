@@ -14,14 +14,14 @@ Every pump manual we read (BD Alaris, Plum 360, Baxter Spectrum IQ, Fresenius Ag
 | inf-chaos | 40 | fault injection, test suite |
 | inf-gateway | 35 | HTTP API, SSE stream, journal |
 
-- The telemetry block is read only for the dashboard server. Drug, mode and order changes go to the supervisor as messages and are checked against the drug library (maximum rate, bolus rate) before they are written. The pump checks the sender of every write command: latch from the supervisor, motor from the controller, tube kink from the fault injector, refill from the dashboard server.
+- The telemetry block is read only for the dashboard server. Drug, mode and order changes go to the supervisor as messages and are checked against the drug library (maximum rate, bolus rate) before they are written. The pump checks the sender of every write command, with no root exception except the latch: latch from the supervisor (euid 0), motor from the controller, tube kink from the fault injector, refill from the dashboard server. The controller channel takes messages only from the dashboard server and the fault injector, the fault injector's channel only from the dashboard server, and the supervisor takes an acknowledge only from the controller and only for the hold that is open now while the controller is healthy.
 - The valve latch has one writer: inf-safety. The pump device takes one devctl per command (LATCH, MOTOR, OCCLUDE, REFILL), so the fault injector can kink the line but cannot reach the latch.
 - inf-safety re-applies the latch it wants on every tick, so a restarted pump driver cannot come back with the valve open.
 - The supervisor never writes the controller's state block while the controller runs. It raises requests (`sup_hold`, `sup_alarm`, `rate_fix_seq`) that the controller follows.
 
 ## 3. Watchdog and restart
 
-- The controller sends a heartbeat pulse every 10 ms at a fixed priority of 58, so a starved controller cannot slow the supervisor that watches it.
+- The controller sends a heartbeat pulse every 10 ms at its own priority (50, or 9 when demoted; a non-root process may not raise a pulse above itself). The supervisor's channel is `_NTO_CHF_FIXED_PRIORITY`, so the thread that receives it runs at 58 whoever sends, and a starved controller cannot slow the supervisor that watches it.
 - 35 ms without a heartbeat, or a dead controller reported by `waitpid`, latches the valve and restarts the controller with `spawn()`.
 - The controller keeps its integrator, rate and bolus state in shared memory, so a restart continues where it stopped.
 - Heartbeats count only after READY from the new instance. After 5 clean heartbeats the controller is healthy again.
@@ -38,7 +38,7 @@ Every pump manual we read (BD Alaris, Plum 360, Baxter Spectrum IQ, Fresenius Ag
 - Runs inside inf-safety every 5 ms and reads the delivered volume from the pump device.
 - Gap: time while infusing is intended and the 50 ms rate is below half of the order.
 - Over-delivery: summed in 50 ms blocks, each adding max(0, delivered minus expected), so ripple cancels and separate bursts add up.
-- An episode starts at a fault or trip and ends after 2 s back within 20% of the order, or after an acknowledge for held lines, or at a 10 s timeout.
+- An episode starts at a fault or trip and ends after 2 s back within 20% of the order, or after an acknowledge for held lines, or at a 20 s timeout (longer than the 9 s wait of the unsupervised key bounce).
 - The ledger is plain C without QNX headers ([`src/common/lf_ledger.c`](../src/common/lf_ledger.c)) and runs in host unit tests.
 
 ## 6. Rate cap independent of the controller
