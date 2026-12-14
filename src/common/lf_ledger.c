@@ -157,7 +157,10 @@ int lf_ledger_step(lf_ledger_ctx_t *c, lf_ledger_t *L, const lf_ledger_in_t *in,
     /* independent rate cap: the order, not the controller command, is the reference. It runs in Stop mode as well:
      * pumps with a drug library already limit the rate, so the comparison does not leave it out of the baseline. */
     if (intended != c->last_intended || in->bolus != c->last_bolus || order != c->last_order) {
-        c->grace_until_us = now + LF_LG_GRACE_US;     /* motor lag after a legitimate change */
+        /* motor lag after a legitimate change. The inputs come partly from the controller's own state, so the
+         * grace cannot be renewed more than 4 times in 10 s: toggling the run flag does not switch the cap off. */
+        if (now - c->grace_win_us >= 10000000ull) { c->grace_win_us = now; c->grace_n = 0; }
+        if (c->grace_n < 4) { c->grace_until_us = now + LF_LG_GRACE_US; c->grace_n++; }
         c->last_intended = intended; c->last_bolus = in->bolus; c->last_order = order;
     }
     float limit = intended ? (in->bolus ? bolus_rate * 1.2f : order * d->cap_x) : LF_FREEFLOW_ML_H;
@@ -224,7 +227,7 @@ float lf_bolus_rate(int drug)
 
 int lf_hold_may_release(int sup_hold, int recovering, uint32_t ack_gen, uint32_t hold_gen)
 {
-    return sup_hold && !recovering && ack_gen == hold_gen;
+    return sup_hold && !recovering && ack_gen != 0 && ack_gen == hold_gen;
 }
 
 /* ---- repeated-fault cap ---- */

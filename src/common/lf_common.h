@@ -267,6 +267,9 @@ typedef struct {
     volatile uint32_t storm_count;  /* times the cap fired                              */
     volatile uint32_t storm_reset_seq; /* test harness: each suite run is an independent fault */
     volatile uint32_t shm_bad;      /* controller blocks that failed the CRC check      */
+    volatile uint32_t last_fault;   /* last injected fault the injector reported (LF_FAULT_*)  */
+    uint32_t pad5;
+    volatile uint64_t last_fault_us;/* CLOCK_MONOTONIC (us) of that report, kept for a restarted supervisor */
 } lf_sup_t;
 
 #endif

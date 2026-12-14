@@ -139,7 +139,7 @@ static void json_state(sbuf_t *b, uint64_t *sample_cursor, uint64_t *event_curso
     if (head - from > (uint64_t)max_samples) from = head - (uint64_t)max_samples;
     if (head - from > LF_RING - 8) from = head - (LF_RING - 8);
 
-    sb_add(b, "{\"up_ms\":%llu,\"samples\":[", (unsigned long long)((lf_now_us() - g_shm->boot_us) / 1000));
+    sb_add(b, "{\"up_ms\":%llu,\"samples\":[", (unsigned long long)((lf_now_us() - g_sup->boot_us) / 1000));
     for (uint64_t i = from; i < head; i++) {
         const lf_sample_t *s = &g_shm->samples[i % LF_RING];
         sb_add(b, "%s[%llu,%.1f,%.1f,%.1f,%.3f,%u,%d,%u,%u,%u,%u]", i == from ? "" : ",",
@@ -230,7 +230,7 @@ static void reply(int fd, int code, const char *ctype, const char *body, size_t 
     int n = snprintf(h, sizeof(h),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
                      "Connection: close\r\n\r\n",
-                     code, code == 200 ? "OK" : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : "Bad Request")), ctype, len);
+                     code, code == 200 ? "OK" : (code == 404 ? "Not Found" : (code == 405 ? "Method Not Allowed" : (code == 403 ? "Forbidden" : "Bad Request"))), ctype, len);
     send_all(fd, h, (size_t)n);
     if (len) send_all(fd, body, len);
 }
@@ -285,24 +285,24 @@ static void api_cmd(int fd, const char *q)
     lf_cmd_t c;
     memset(&c, 0, sizeof(c));
     c.value = (float)atof(v);
-    if (!(c.value == c.value) || c.value > 1e9f || c.value < -1e9f) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", 22); return; }
+    if (!(c.value == c.value) || c.value > 1e9f || c.value < -1e9f) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"value\"}", sizeof("{\"ok\":0,\"err\":\"value\"}") - 1); return; }
     if (!strcmp(t, "drug")) {
         int i = atoi(v);
-        if (i < 0 || i >= LF_NDRUGS) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"drug\"}", 21); return; }
-        if (gw_send(LF_GW_SET_DRUG, (uint32_t)i, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }
+        if (i < 0 || i >= LF_NDRUGS) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"drug\"}", sizeof("{\"ok\":0,\"err\":\"drug\"}") - 1); return; }
+        if (gw_send(LF_GW_SET_DRUG, (uint32_t)i, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", sizeof("{\"ok\":0,\"err\":\"supervisor\"}") - 1); return; }
         c.type = LF_CMD_SET_RATE;
         c.value = lf_drugs[i].rate_ml_h;
     } else if (!strcmp(t, "supmode")) {
         int m = atoi(v);
-        if (m < LF_SUP_NONE || m > LF_SUP_DRUG) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"mode\"}", 21); return; }
-        if (gw_send(LF_GW_SET_MODE, (uint32_t)m, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }
+        if (m < LF_SUP_NONE || m > LF_SUP_DRUG) { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"mode\"}", sizeof("{\"ok\":0,\"err\":\"mode\"}") - 1); return; }
+        if (gw_send(LF_GW_SET_MODE, (uint32_t)m, 0, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", sizeof("{\"ok\":0,\"err\":\"supervisor\"}") - 1); return; }
         char out[48];
         int n = snprintf(out, sizeof(out), "{\"ok\":1,\"sup_mode\":%d}", m);
         reply(fd, 200, "application/json", out, (size_t)n);
         return;
     } else if (!strcmp(t, "rate")) {
         c.type = LF_CMD_SET_RATE;
-        if (gw_send(LF_GW_SET_RATE, 0, c.value, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", 29); return; }   /* the operator's entry is the order, checked against the drug library */
+        if (gw_send(LF_GW_SET_RATE, 0, c.value, 0) != 0) { reply(fd, 503, "application/json", "{\"ok\":0,\"err\":\"supervisor\"}", sizeof("{\"ok\":0,\"err\":\"supervisor\"}") - 1); return; }   /* the operator's entry is the order, checked against the drug library */
         c.value = lf_clampf(c.value, 0.0f, lf_drugs[g_sup->drug < LF_NDRUGS ? g_sup->drug : 0].max_rate_ml_h);
     }
     else if (!strcmp(t, "bolus")) c.type = LF_CMD_BOLUS;
@@ -312,7 +312,7 @@ static void api_cmd(int fd, const char *q)
     else if (!strcmp(t, "sched")) c.type = LF_CMD_SET_SCHED;
     else if (!strcmp(t, "resetstats")) {
         gw_send(LF_GW_RESET, 0, 0, 0);
-        reply(fd, 200, "application/json", "{\"ok\":1}", 8);
+        reply(fd, 200, "application/json", "{\"ok\":1}", sizeof("{\"ok\":1}") - 1);
         return;
     } else if (!strcmp(t, "refill")) {
         int rc = plant_refill();
@@ -320,7 +320,7 @@ static void api_cmd(int fd, const char *q)
         int n = snprintf(out, sizeof(out), "{\"ok\":%d}", rc == 0);
         reply(fd, 200, "application/json", out, (size_t)n);
         return;
-    } else { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"type\"}", 21); return; }
+    } else { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"type\"}", sizeof("{\"ok\":0,\"err\":\"type\"}") - 1); return; }
 
     lf_reply_t r;
     memset(&r, 0, sizeof(r));
@@ -350,7 +350,7 @@ static void api_fault(int fd, const char *q)
     else if (!strcmp(t, "kill_safety")) f.type = LF_FAULT_KILL_SAFETY;
     else if (!strcmp(t, "rogue_latch")) f.type = LF_FAULT_ROGUE_LATCH;
     else if (!strcmp(t, "corrupt_state")) f.type = LF_FAULT_CORRUPT_STATE;
-    else { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"type\"}", 21); return; }
+    else { reply(fd, 400, "application/json", "{\"ok\":0,\"err\":\"type\"}", sizeof("{\"ok\":0,\"err\":\"type\"}") - 1); return; }
     int32_t res = -1;
     int rc = send_msg(LF_NAME_CHAOS, &f, sizeof(f), &res, sizeof(res));
     char out[96];
@@ -445,7 +445,7 @@ static void api_suite(int fd, const char *q, int post)
     qparam(q, "runs", rs, sizeof(rs));
     int rc = 0;
     int32_t res = 0;
-    if (rs[0] && !post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", 20); return; }
+    if (rs[0] && !post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", sizeof("{\"ok\":0,\"err\":\"POST\"}") - 1); return; }
     if (rs[0]) {
         lf_fault_t f;
         memset(&f, 0, sizeof(f));
@@ -512,18 +512,32 @@ static void *client(void *arg)
     if (q) *q++ = 0;
     if (!strcmp(method, "OPTIONS")) { reply(fd, 405, "text/plain", "", 0); goto done; }
     int post = !strcmp(method, "POST");
+    if (post) {
+        /* a page on another origin can send a form POST to this port: when the browser names an origin, it must
+         * be this server's own host name */
+        const char *o = strcasestr(req, "\r\nOrigin:");
+        if (o) {
+            char org[160] = "", host[160] = "";
+            const char *v = o + 9; while (*v == ' ') v++;
+            size_t i = 0; while (v[i] && v[i] != '\r' && i < sizeof(org) - 1) { org[i] = v[i]; i++; } org[i] = 0;
+            const char *h = strcasestr(req, "\r\nHost:");
+            if (h) { h += 7; while (*h == ' ') h++; i = 0; while (h[i] && h[i] != '\r' && i < sizeof(host) - 1) { host[i] = h[i]; i++; } host[i] = 0; }
+            const char *oh = strstr(org, "://");
+            if (!oh || !host[0] || strcmp(oh + 3, host) != 0) { reply(fd, 403, "application/json", "{\"ok\":0,\"err\":\"origin\"}", sizeof("{\"ok\":0,\"err\":\"origin\"}") - 1); goto done; }
+        }
+    }
 
     if (!strcmp(url, "/api/stream")) api_stream(fd);
     else if (!strcmp(url, "/api/cmd") || !strcmp(url, "/api/fault")) {
         /* anything that changes the pump is a POST: a link or an image tag on another page cannot trigger it */
-        if (!post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", 20); goto done; }
+        if (!post) { reply(fd, 405, "application/json", "{\"ok\":0,\"err\":\"POST\"}", sizeof("{\"ok\":0,\"err\":\"POST\"}") - 1); goto done; }
         if (!strcmp(url, "/api/cmd")) api_cmd(fd, q ? q : ""); else api_fault(fd, q ? q : "");
     }
     else if (!strcmp(url, "/api/info")) api_info(fd);
     else if (!strcmp(url, "/api/suite")) api_suite(fd, q ? q : "", post);
     else if (!strcmp(url, "/api/report")) api_report(fd, 0);
     else if (!strcmp(url, "/api/report.csv")) api_report(fd, 1);
-    else if (!strcmp(url, "/api/health")) reply(fd, 200, "application/json", "{\"ok\":1}", 8);
+    else if (!strcmp(url, "/api/health")) reply(fd, 200, "application/json", "{\"ok\":1}", sizeof("{\"ok\":1}") - 1);
     else serve_file(fd, url);
 done:
     close(fd);
@@ -548,9 +562,12 @@ int main(int argc, char **argv)
      * with O_NOFOLLOW, so a link planted at either path cannot make root change the owner of another file. */
     mkdir(JOURNAL_DIR, 0755);
     int dfd = open(JOURNAL_DIR, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    if (dfd >= 0) { (void)fchown(dfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(dfd); }
-    int jfd = open(JOURNAL, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);
-    if (jfd >= 0) { (void)fchown(jfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(jfd); }
+    if (dfd >= 0) {
+        (void)fchown(dfd, LF_UID_GATEWAY, LF_UID_GATEWAY);
+        int jfd = openat(dfd, "journal.jsonl", O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0644);   /* relative to the checked directory */
+        if (jfd >= 0) { (void)fchown(jfd, LF_UID_GATEWAY, LF_UID_GATEWAY); close(jfd); }
+        close(dfd);
+    }
     /* leave root before any thread or socket exists: the dashboard server cannot reach the valve latch (port 8080 needs no root) */
     if (lf_drop_to(LF_UID_GATEWAY, 0) != 0) return 1;
     {

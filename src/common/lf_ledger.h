@@ -28,6 +28,8 @@ typedef struct {
     uint32_t noflow_ms;
     int      last_intended, last_bolus;
     float    last_order;
+    uint64_t grace_win_us;      /* start of the 10 s window that counts grace renewals */
+    uint32_t grace_n;
     double   wdv, wexp;                /* delivered and expected in the current 50 ms block */
     int      wn;
     double   pre[4];                   /* excess of the last four blocks, for a trip that opens its own episode */

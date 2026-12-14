@@ -61,8 +61,9 @@ typedef struct {
     int prio;
     uint64_t restart_at_us;     /* 0 when running */
     int adopted;                /* started by an earlier supervisor instance: not our child, polled for liveness */
-    /* spawn helper hand-over: the 5 ms loop sets req, the helper thread fills res_* and sets res_done */
-    volatile int req, res_done, res_err;
+    /* spawn helper hand-over: the 5 ms loop requests, the helper thread fills res_* and publishes the result */
+    volatile int state;         /* 0 idle, 1 requested, 2 helper is working, 3 result ready: one atomic word, no gap between them */
+    volatile int res_err;
     volatile pid_t wait_pid, res_pid;
 } child_t;
 
@@ -106,10 +107,10 @@ static int g_hold;
 static uint32_t g_hold_gen, g_ack_gen;
 
 static child_t g_children[] = {
-    { "inf-plant",   LF_P_PLANT,   LF_PRIO_PLANT,   0, 0, 0, 0, 0, 0, 0 },
-    { "inf-ctl",     LF_P_CTL,     LF_PRIO_CTL,     0, 0, 0, 0, 0, 0, 0 },
-    { "inf-gateway", LF_P_GATEWAY, LF_PRIO_GATEWAY, 0, 0, 0, 0, 0, 0, 0 },
-    { "inf-chaos",   LF_P_CHAOS,   LF_PRIO_CHAOS,   0, 0, 0, 0, 0, 0, 0 },
+    { "inf-plant",   LF_P_PLANT,   LF_PRIO_PLANT,   0, 0, 0, 0, 0, 0 },
+    { "inf-ctl",     LF_P_CTL,     LF_PRIO_CTL,     0, 0, 0, 0, 0, 0 },
+    { "inf-gateway", LF_P_GATEWAY, LF_PRIO_GATEWAY, 0, 0, 0, 0, 0, 0 },
+    { "inf-chaos",   LF_P_CHAOS,   LF_PRIO_CHAOS,   0, 0, 0, 0, 0, 0 },
 };
 #define NCHILD ((int)(sizeof(g_children) / sizeof(g_children[0])))
 
@@ -122,7 +123,7 @@ static void logf_(const char *fmt, ...)
     va_end(ap);
     /* The serial console is slow under emulation and the write runs at this process's priority 58:
      * after boot, log to slog2 (memory) only, so logging never delays the controller's heartbeat. */
-    if (!g_shm || lf_now_us() - g_shm->boot_us < 15000000ull) {
+    if (!g_sup || lf_now_us() - g_sup->boot_us < 15000000ull) {
         printf("inf-safety: %s\n", buf);
         fflush(stdout);
     }
@@ -189,7 +190,8 @@ static void *spawn_helper(void *arg)
         while (sem_wait(&g_spawn_sem) != 0 && errno == EINTR) {}
         for (int k = 0; k < NCHILD; k++) {
             child_t *c = &g_children[order[k]];
-            if (!__atomic_load_n(&c->req, __ATOMIC_ACQUIRE)) continue;
+            int want = 1;
+            if (!__atomic_compare_exchange_n(&c->state, &want, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
             pid_t old = c->wait_pid;
             if (old > 0) {                       /* a killed process must be gone before its successor starts */
                 if (waitpid(old, NULL, 0) < 0)
@@ -198,8 +200,7 @@ static void *spawn_helper(void *arg)
             pid_t pid = do_spawn(c);
             c->res_err = errno;
             c->res_pid = pid;
-            __atomic_store_n(&c->res_done, 1, __ATOMIC_RELEASE);
-            __atomic_store_n(&c->req, 0, __ATOMIC_RELEASE);
+            __atomic_store_n(&c->state, 3, __ATOMIC_RELEASE);
             if (g_self_coid >= 0) MsgSendPulse(g_self_coid, LF_PRIO_HELPER, LF_PULSE_SPAWNED, order[k]);
         }
     }
@@ -210,10 +211,10 @@ static void *spawn_helper(void *arg)
 static void start_child(child_t *c, pid_t wait_pid)
 {
     if (!g_loop_running) { start_child_sync(c); return; }
-    if (__atomic_load_n(&c->req, __ATOMIC_ACQUIRE) || __atomic_load_n(&c->res_done, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) != 0) return;   /* a result is waiting: collect_spawns() sees if it died */
     c->wait_pid = wait_pid;
     c->restart_at_us = 0;
-    __atomic_store_n(&c->req, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->state, 1, __ATOMIC_RELEASE);
     sem_post(&g_spawn_sem);
 }
 
@@ -223,10 +224,10 @@ static void collect_spawns(void)
 {
     for (int i = 0; i < NCHILD; i++) {
         child_t *c = &g_children[i];
-        if (!__atomic_load_n(&c->res_done, __ATOMIC_ACQUIRE)) continue;
+        if (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) != 3) continue;
         pid_t pid = c->res_pid;
         int err = c->res_err;
-        __atomic_store_n(&c->res_done, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&c->state, 0, __ATOMIC_RELEASE);
         if (adopt_new_pid(c, pid, err) > 0 && kill(pid, 0) == -1 && errno == ESRCH)
             child_died(i, pid, -1);              /* it was gone before we could note it */
     }
@@ -371,7 +372,7 @@ static void ledger_tick(uint64_t now)
     in.drug = g_sup->drug;
 
     lf_result_t res;
-    int f = lf_ledger_step(&g_lg, &g_sup->ledger, &in, &res, g_shm->boot_us);
+    int f = lf_ledger_step(&g_lg, &g_sup->ledger, &in, &res, g_sup->boot_us);
     if (f & LF_LG_NOFLOW)
         lf_event(g_shm, LF_EV_NOFLOW, LF_P_SAFETY, (int32_t)g_lg.noflow_ms, g_sup->drug);
     if (f & LF_LG_OVERRATE) {
@@ -417,7 +418,7 @@ static void ledger_tick(uint64_t now)
     }
 }
 
-static void scan_events(uint64_t now)
+static void scan_events(void)
 {
     uint64_t h = __atomic_load_n(&g_shm->event_head, __ATOMIC_ACQUIRE);
     if (h - g_ev_seen > LF_EVRING) g_ev_seen = h - LF_EVRING;
@@ -431,8 +432,6 @@ static void scan_events(uint64_t now)
             g_sup->procs[LF_P_CTL].prio = (e->a == LF_SCHED_RT) ? LF_PRIO_CTL : LF_PRIO_FAIR;
             g_sup->procs[LF_P_CTL].policy = (e->a == LF_SCHED_RT) ? 0 : 1;
         }
-        if (e->code == LF_EV_FAULT && e->a != LF_FAULT_CLEAR && e->a != LF_FAULT_SUITE)
-            lf_ledger_ep_start(&g_lg, &g_sup->ledger, e->a, now, g_sup->drug, g_sup->sup_mode);
     }
 }
 
@@ -459,13 +458,9 @@ static void trip(const char *why, int ctl_dead)
     }
     p->alive = 0;
     if (lf_hold_new_gen(g_hold, resume_allowed())) {
-        /* conventional pump, or a drug where stopping is the safe state. The controller is dead here, so
-         * writing its block is race free; the hold flag keeps it that way after the restart. */
-        int was_valid = lf_ctl_valid(&g_shm->ctl);
-        g_shm->ctl.alarm = LF_ALARM_WATCHDOG;
-        g_shm->ctl.mode = LF_MODE_ALARM;
-        if (was_valid) lf_ctl_seal(&g_shm->ctl);     /* never bless a corrupted block: the new controller cold-starts */
-        else { g_sup->shm_bad++; lf_event(g_shm, LF_EV_SHM_BAD, LF_P_CTL, (int32_t)g_shm->ctl.seq, 2); }
+        /* conventional pump, or a drug where stopping is the safe state, or a hold that is already open. The
+         * controller block is not touched: its old instance may still be exiting, and the new one shows the
+         * alarm itself from the hold flag and generation in the supervisor block. */
         hold_start(LF_ALARM_WATCHDOG);
     }
     (void)latched;                                  /* an unconfirmed latch is re-applied every tick */
@@ -574,13 +569,9 @@ static void adopt(void)
     uint64_t h = __atomic_load_n(&g_shm->event_head, __ATOMIC_ACQUIRE);
     uint64_t start = 0;
     int fault = 0;
-    for (uint64_t k = h; k > 0 && h - k < 32; k--) {
-        const lf_event_t *e = &g_shm->events[(k - 1) % LF_EVRING];
-        if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != (uint32_t)k) continue;   /* not published */
-        if (e->code != LF_EV_FAULT || e->a == LF_FAULT_CLEAR || e->a == LF_FAULT_SUITE) continue;
-        uint64_t t = g_shm->boot_us + e->t_us;
-        if (now >= t && now - t < 3000000ull) { start = t; fault = e->a; }
-        break;
+    {   /* the injector's last report lives in the supervisor block, which survives this restart */
+        uint64_t t = g_sup->last_fault_us;
+        if (g_sup->last_fault && now >= t && now - t < 3000000ull) { start = t; fault = (int)g_sup->last_fault; }
     }
     g_ev_seen = h;
     int closed = !pump_ok || st.latch;   /* valve shut (dead-man, or a trip of the dead instance) or unknown */
@@ -644,7 +635,7 @@ static void tick(void)
         if (!g_storm.active) g_sup->storm = 0;
     }
     collect_spawns();
-    scan_events(now);                  /* open the fault episode before a trip can open an anonymous one */
+    scan_events();                  /* open the fault episode before a trip can open an anonymous one */
     reap();
 
     for (int i = 0; i < NCHILD; i++)
@@ -687,9 +678,19 @@ int main(int argc, char **argv)
     lf_sup_t *old = lf_sup_open(0);
     if (old && old->magic == LF_MAGIC && old->procs[LF_P_SAFETY].pid > 0 && old->procs[LF_P_SAFETY].pid != getpid()) {
         if (kill(old->procs[LF_P_SAFETY].pid, 0) == 0) { fprintf(stderr, "inf-safety: already running\n"); return 1; }
+        /* the supervisor block says a supervisor lived and died: adopt. Whether the controller's block is still
+         * sound is a separate question that must not depend on a block the controller can write. */
         g_sup = old;
+        adopting = 1;
         g_shm = lf_shm_open(0);
-        adopting = g_shm && g_shm->magic == LF_MAGIC;
+        if (!g_shm) g_shm = lf_shm_open(1);
+        if (g_shm && g_shm->magic != LF_MAGIC) {      /* damaged controller block: start a fresh one, keep the supervisor state */
+            memset(g_shm, 0, sizeof(*g_shm));
+            g_shm->version = 2;
+            g_shm->boot_us = g_sup->boot_us;
+            g_shm->magic = LF_MAGIC;
+            g_sup->shm_bad++;
+        }
     }
     if (!adopting) {
         shm_unlink(LF_SUP_NAME);              /* fresh blocks on every boot */
@@ -763,14 +764,25 @@ int main(int argc, char **argv)
         if (rcvid == 0) {
             /* a pulse carries the sender's connection: only the controller may send its heartbeat and READY,
              * only this process (the spawn helper) may announce a started child */
-            if (rx.p.code == LF_PULSE_HEARTBEAT || rx.p.code == LF_PULSE_READY || rx.p.code == LF_PULSE_SPAWNED) {
+            if (rx.p.code == LF_PULSE_HEARTBEAT || rx.p.code == LF_PULSE_READY || rx.p.code == LF_PULSE_SPAWNED ||
+                rx.p.code == LF_PULSE_TICK) {
                 struct _client_info pci;
-                uid_t want = rx.p.code == LF_PULSE_SPAWNED ? 0 : LF_UID_CTL;
+                memset(&pci, 0, sizeof(pci));
                 pci.cred.euid = 0xffff;
                 int crc = ConnectClientInfo(rx.p.scoid, &pci, 0);
-                if (crc != 0 || pci.cred.euid != want) {
-                    /* a: errno of the lookup or EPERM; b: pulse code and the sender's user id, for the log */
-                    lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, crc != 0 ? errno : EPERM, (rx.p.code << 16) | (int)(pci.cred.euid & 0xffff));
+                int bad;
+                if (rx.p.code == LF_PULSE_TICK)          /* the timer is ours: a tick from another process is a forgery */
+                    bad = crc == 0 && pci.pid != getpid();
+                else if (rx.p.code == LF_PULSE_SPAWNED)  /* only the helper thread of this process */
+                    bad = crc != 0 || pci.pid != getpid();
+                else                                     /* heartbeat and READY: only the controller's user id */
+                    bad = crc != 0 || pci.cred.euid != LF_UID_CTL;
+                if (bad) {
+                    /* a pulse whose sender cannot be looked up is stale (it was queued while this process was
+                     * stopped and its connection is gone): dropped without a log entry. A sender that can be
+                     * looked up and is not allowed is logged: b = pulse code and the sender's user id. */
+                    if (crc == 0)
+                        lf_event(g_shm, LF_EV_POLICY_BLOCK, LF_P_SAFETY, EPERM, (rx.p.code << 16) | (int)(pci.cred.euid & 0xffff));
                     continue;
                 }
             }
@@ -859,7 +871,15 @@ int main(int argc, char **argv)
                 uint16_t code = (uint16_t)m->u;
                 if (code != LF_EV_FAULT && code != LF_EV_HOG_START && code != LF_EV_HOG_STOP &&
                     code != LF_EV_POLICY_BLOCK && code != LF_EV_POLICY_HOLE) { err = EINVAL; break; }
-                lf_event(g_shm, code, LF_P_CHAOS, (int32_t)(uint32_t)m->h, (int32_t)(uint32_t)(m->h >> 32));
+                int32_t ea = (int32_t)(uint32_t)m->h;
+                lf_event(g_shm, code, LF_P_CHAOS, ea, (int32_t)(uint32_t)(m->h >> 32));
+                if (code == LF_EV_FAULT && ea != LF_FAULT_CLEAR && ea != LF_FAULT_SUITE) {
+                    /* a fault episode opens from the injector's message, not from a ring the controller can write */
+                    uint64_t tnow = lf_now_us();
+                    g_sup->last_fault = (uint32_t)ea;
+                    g_sup->last_fault_us = tnow;
+                    lf_ledger_ep_start(&g_lg, &g_sup->ledger, ea, tnow, g_sup->drug, g_sup->sup_mode);
+                }
                 break;
             }
             case LF_CH_STORM_RESET:

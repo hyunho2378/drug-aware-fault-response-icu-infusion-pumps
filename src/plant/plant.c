@@ -146,7 +146,7 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, void *vocb)
     iofunc_ocb_t *ocb = vocb;
     /* a combined message (several operations in one send) carries the caller's identity of the first one only:
      * the pump takes no combined devctl at all */
-    if (msg->i.combine_len & _IO_COMBINE_FLAG) return ENOSYS;
+    if ((msg->i.combine_len & _IO_COMBINE_FLAG) || ctp->offset != 0) return ENOSYS;   /* first part or later part of a combined message */
     int status = iofunc_devctl_default(ctp, msg, ocb);
     if (status != _RESMGR_DEFAULT)
         return status;

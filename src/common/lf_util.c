@@ -136,7 +136,7 @@ int lf_drop_to(int uid, int keep)
         PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_SETUID,
         PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK | PROCMGR_AID_SPAWN_SETUID,
         PROCMGR_AID_EOL);
-    if (rc != EOK) fprintf(stderr, "infusion: ability lock: %s\n", strerror(rc));
+    if (rc != EOK) { fprintf(stderr, "infusion: ability lock: %s\n", strerror(rc)); return -1; }   /* a process that could change user again does not start */
     return 0;
 }
 #endif

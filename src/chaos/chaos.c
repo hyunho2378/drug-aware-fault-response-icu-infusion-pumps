@@ -32,6 +32,7 @@
 static const lf_shm_t *g_shm;      /* the controller's samples, read only */
 static const lf_sup_t *g_sup;      /* the supervisor's block, read only: the injector asks it by message */
 static int g_suite_done_local, g_suite_total_local;
+static volatile int g_suite_active, g_suite_stop;      /* the injector's own record: the supervisor's copy is for display */
 
 /* one request to the supervisor; it checks that the sender is this process before it acts */
 static int sup_send(uint16_t type, uint32_t u, uint64_t h)
@@ -41,9 +42,12 @@ static int sup_send(uint16_t type, uint32_t u, uint64_t h)
     memset(&msg, 0, sizeof(msg));
     msg.type = type; msg.u = u; msg.h = h;
     pthread_mutex_lock(&m);
-    int coid = name_open(LF_NAME_SAFETY, 0);
-    int rc = coid < 0 ? -1 : MsgSend(coid, &msg, sizeof(msg), NULL, 0);
-    if (coid >= 0) name_close(coid);
+    int rc = -1;
+    for (int tries = 0; tries < 10 && rc < 0; tries++) {      /* a restarting supervisor is back within about a second */
+        int coid = name_open(LF_NAME_SAFETY, 0);
+        if (coid >= 0) { rc = MsgSend(coid, &msg, sizeof(msg), NULL, 0); name_close(coid); }
+        if (rc < 0) usleep(100000);
+    }
     pthread_mutex_unlock(&m);
     return rc < 0 ? -1 : 0;
 }
@@ -55,7 +59,7 @@ static void ch_event(uint16_t code, int32_t a, int32_t b)
 
 static void suite_report(int running)
 {
-    sup_send(LF_CH_SUITE, (uint32_t)running, (uint64_t)(uint32_t)g_suite_done_local | ((uint64_t)(uint32_t)g_suite_total_local << 32));
+    sup_send(LF_CH_SUITE, (uint32_t)(running && !g_suite_stop), (uint64_t)(uint32_t)g_suite_done_local | ((uint64_t)(uint32_t)g_suite_total_local << 32));
 }
 static volatile int g_hog_run;
 static int g_pump_fd = -1;
@@ -184,8 +188,8 @@ static void *suite(void *arg)
     g_suite_total_local = n * nf;
     g_suite_done_local = 0;
     suite_report(1);
-    for (int k = 0; k < nf && g_sup->suite_running; k++) {
-        for (int i = 0; i < n && g_sup->suite_running; i++) {
+    for (int k = 0; k < nf && !g_suite_stop; k++) {
+        for (int i = 0; i < n && !g_suite_stop; i++) {
             baseline();
             /* settle: no open episode and 2.5 s of normal running */
             for (int w = 0; w < 200 && g_sup->ledger.ep_active; w++) usleep(50000);
@@ -216,6 +220,7 @@ static void *suite(void *arg)
         }
     }
     baseline();
+    g_suite_active = 0;
     suite_report(0);
     return NULL;
 }
@@ -260,8 +265,12 @@ static int apply(const lf_fault_t *f)
         /* key bounce: the controller's command register gets ten times the order (FDA example 10 -> 100 mL/h) */
         return ctl_cmd(LF_CMD_CORRUPT, g_sup->order_rate * 10.0f);
     case LF_FAULT_SUITE: {
-        if (f->arg <= 0) { suite_report(0); return 0; }              /* arg 0 stops a running suite */
-        if (g_sup->suite_running) return -EBUSY;
+        if (f->arg <= 0) { g_suite_stop = 1; return 0; }             /* arg 0 stops a running suite */
+        if (g_suite_active) return -EBUSY;
+        g_suite_active = 1;
+        g_suite_stop = 0;
+        g_suite_done_local = 0;
+        g_suite_total_local = 0;
         suite_report(1);
         pthread_t t;
         pthread_attr_t a;
@@ -269,7 +278,7 @@ static int apply(const lf_fault_t *f)
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
         int n = f->arg > 100 ? 100 : f->arg;
         int rc = pthread_create(&t, &a, suite, (void *)(intptr_t)n);
-        if (rc != 0) suite_report(0);
+        if (rc != 0) { g_suite_active = 0; suite_report(0); }
         return rc;
     }
     default:

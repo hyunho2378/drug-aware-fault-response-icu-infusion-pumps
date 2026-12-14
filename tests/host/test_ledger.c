@@ -350,6 +350,21 @@ static void test_audit_fixes(void)
     CHECK(u.ended == 1 && u.res.pass == 0 && u.res.reason == LF_RS_TIMING_TRIP, "SPURIOUS: a watchdog trip during an occlusion scores as timing trip");
 }
 
+/* the controller's run flag feeds the cap: toggling it must not hold the cap off */
+static void test_grace_limit(void)
+{
+    sim_t s; sim_init(&s, NOREPI, LF_SUP_DRUG, 0.0);
+    sim_run(&s, 3000);
+    s.flow = 60.0f;                                   /* far above 3 x the order */
+    int tripped = 0;
+    for (int i = 0; i < 20 && !tripped; i++) {
+        s.in.running = !s.in.running;                 /* new "legitimate change" every 300 ms */
+        tripped = (sim_run(&s, 300) & LF_LG_OVERRATE) != 0;
+    }
+    CHECK(tripped, "CAP: toggling the run flag every 300 ms does not keep the rate cap off");
+    CHECK(lf_hold_may_release(1, 0, 0, 0) == 0, "GEN: hold generation 0 never releases");
+}
+
 /* hold generation across a trip: a RESUME drug with an open hold (repeated-fault or over-rate hold) */
 typedef struct { int hold; uint32_t gen, ack; } hm_t;
 static void hm_trip(hm_t *m, int resume_ok, int fixed)
@@ -382,6 +397,7 @@ static void test_hold_generation(void)
 int main(void)
 {
     test_hold_generation();
+    test_grace_limit();
     test_resume_pass();
     test_hold_latched();
     test_timeout_fail();
