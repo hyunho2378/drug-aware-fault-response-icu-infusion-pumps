@@ -218,6 +218,8 @@ docs/          spec, drug table, codelab, proof
 - [docs/DRUG-TABLE.md](docs/DRUG-TABLE.md): budgets and sources per drug
 - [docs/codelab.md](docs/codelab.md): build a drug-aware watchdog on QNX in 30 minutes
 - [docs/SPEC-drug-aware.md](docs/SPEC-drug-aware.md): interface spec and change log
+- [docs/proposal.pdf](docs/proposal.pdf): proposal (background, QNX use, design, results, impact)
+- [docs/report/development-report.pdf](docs/report/development-report.pdf): development report (architecture, fault handling, hardening, experiment, reviews)
 
 ## License
 
