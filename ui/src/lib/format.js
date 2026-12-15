@@ -46,6 +46,10 @@ export function describe(e, procs) {
     case 22: return { text: 'Latch not blocked', tone: 'bad' };
     case 23: return { text: 'Supervisor silent', tone: 'bad' };
     case 24: return { text: `Supervisor restarted by slm (${e.b})`, tone: 'warn' };
+    case 25: return { text: `Repeated faults: every drug held (${e.a})`, tone: 'bad' };
+    case 26: return { text: 'Controller state block damaged, rebuilt', tone: 'warn' };
+    case 27: return { text: 'Supervisor connection to the pump lost', tone: 'bad' };
+    case 28: return { text: `No healthy controller after ${fixed(e.a / 1000, 1)} s: valve held`, tone: 'bad' };
     default: return { text: `Event ${e.code}`, tone: 'neutral' };
   }
 }

@@ -47,12 +47,12 @@ Other entries in this hackathon pick one answer for every drug: always stop, or 
 
 ## Accomplishments that we're proud of
 
-- 960 scored fault episodes: 3 supervisor modes x 2 drugs x 8 faults x 20 runs, all from one script on the current code.
-- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.000 s and 0.014 s. Stop mode, which behaves like current pumps, passed 0 of 40, with a median gap of 2.96 s against a 1.0 s budget. Totals: None 240 of 320, Stop 219 of 320, Drug-aware 298 of 320; insulin passed 158 of 160 in Drug-aware mode (two spontaneous watchdog trips).
+- 960 scheduled fault episodes (961 scored, with 1 extra spontaneous trip): 3 supervisor modes x 2 drugs x 8 faults x 20 runs, all from one script on the current code.
+- Drug-aware mode passed norepinephrine controller kill and freeze 40 of 40 times with a median gap of 0.007 s and 0.009 s. Stop mode, which behaves like current pumps, passed 0 of 39, with a median gap of 2.97 s against a 1.0 s budget. Totals: None 240 of 320, Stop 215 of 320, Drug-aware 297 of 321; insulin passed 157 of 160 in Drug-aware mode (3 watchdog trips under emulation).
 - Insulin stayed latched for 12 s with no acknowledge, a start without acknowledge was refused, and only the acknowledge opened the valve (docs/proof/hold-proof.log).
-- A 10 x key bounce entry is cut to the drug library maximum (2 x the order), and with the rate cap it over-delivered at most 0.0004 mL of norepinephrine and recovered in a median 0.046 s. Without supervision the wrong rate ran until the nurse noticed after 9 s: at most 0.0125 mL.
-- Supervisor killed 20 times per drug on the final image: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20. In the experiment, norepinephrine passed 20 of 20 without any valve closure.
-- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in every case, 0 of 40 (docs/proof/sensitivity-v8.md).
+- A 10 x key bounce entry is cut to the drug library maximum (2 x the order), and with the rate cap it over-delivered at most 0.0004 mL of norepinephrine and recovered in a median 0.051 s. Without supervision the wrong rate ran until the nurse noticed after 9 s: at most 0.0123 mL.
+- Supervisor killed 20 times per drug on the final image: insulin latched 20 of 20, norepinephrine kept flowing 20 of 20. In the experiment, norepinephrine passed 20 of 20 (19 without any valve closure).
+- The result does not hinge on the 1 s budget alone. In Stop mode the gap is the nurse's response time; with the restart times measured on real ICU pumps (median 7.5 to 17.5 s, maximum 444 s) norepinephrine misses the 1 s budget in every case, 0 of 39 (docs/proof/sensitivity-v9.md).
 - Independent reviews found and we fixed issues over nine rounds, among them an acknowledge that did not check which hold it belonged to, one shared memory block that every process could write, and a supervisor loop that waited on process starts; 98 host unit tests cover the ledger, hold, repeated-fault and CRC rules.
 
 ## What we learned

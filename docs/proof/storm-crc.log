@@ -1,15 +1,15 @@
 == repeated-fault cap: kill the controller 4 times, 6 s apart (no reset in between)
-kill 1 (+1 s): latch=1 flow=0.68 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
-kill 2 (+1 s): latch=1 flow=-0.38 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
-kill 3 (+1 s): latch=1 flow=0.09 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
-kill 4 (+1 s): latch=1 flow=-0.63 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+kill 1 (+1 s): latch=0 flow=4.79 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=0 shm_bad=0
+kill 2 (+1 s): latch=1 flow=-0.09 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+kill 3 (+1 s): latch=1 flow=-0.02 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+kill 4 (+1 s): latch=1 flow=-0.03 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
 == 10 s later, no acknowledge
-latch=1 flow=-0.43 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
+latch=1 flow=0.40 rate_set=5.0 mode=3 alarm=6 storm=1 storm_count=1 shm_bad=0
 == acknowledge
-latch=0 flow=5.38 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
+latch=0 flow=5.35 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
 == one more kill after the acknowledge: automatic resumption is back
-latch=0 flow=4.86 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
+latch=0 flow=5.29 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
 == corrupted controller state: integrator 512 and rate 37 x order written into shared memory, then the controller dies
-before: latch=0 flow=4.79 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
-+0.5 s: latch=0 flow=-0.14 rate_set=5.0 mode=3 alarm=3 storm=0 storm_count=1 shm_bad=1
-+2.5 s: latch=0 flow=0.15 rate_set=5.0 mode=3 alarm=3 storm=0 storm_count=1 shm_bad=1
+before: latch=0 flow=5.09 rate_set=5.0 mode=1 alarm=0 storm=0 storm_count=1 shm_bad=0
++0.5 s: latch=0 flow=5.46 rate_set=5.0 mode=1 alarm=3 storm=0 storm_count=1 shm_bad=1
++2.5 s: latch=0 flow=4.62 rate_set=5.0 mode=1 alarm=3 storm=0 storm_count=1 shm_bad=1

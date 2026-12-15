@@ -15,7 +15,7 @@ p "/api/cmd?type=supmode&value=2"; p "/api/cmd?type=drug&value=0"; p "/api/cmd?t
 echo "before: $(st)"
 $T "chmod -x /data/infusion/bin/inf-ctl"
 p "/api/fault?type=kill_ctl"
-for t in 0.5 1.5 2.5 3.5 5 8; do sleep 1; echo "+$t s: $(st)"; done
+n=0; for t in 1 2 3 4 5 6; do sleep 1; n=$((n+1)); echo "poll $n (about 1 s apart): $(st)"; done
 $T "chmod +x /data/infusion/bin/inf-ctl"
 sleep 3; echo "execute bit restored, controller back: $(st)"
 p "/api/cmd?type=ack"; sleep 1.5; p "/api/cmd?type=start"; sleep 2; echo "after acknowledge and start: $(st)"

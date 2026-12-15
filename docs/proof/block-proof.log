@@ -1,0 +1,60 @@
+== drug 0 (Norepinephrine), drug-aware
+before: latch=0 motor=0.01 mode=1 alarm=0 shm_bad=1 safety_pid=897041 ctl_restarts=11
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "/usr/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/usr/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/usr/lib/python3.10/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+after truncate +0.3 s: 
+after truncate +1 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=2 safety_pid=897041 ctl_restarts=12
+after truncate +2 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=2 safety_pid=897041 ctl_restarts=12
+after truncate +4 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=2 safety_pid=897041 ctl_restarts=12
+acknowledged: latch=0 motor=0.01 mode=1 alarm=0 shm_bad=2 safety_pid=897041 ctl_restarts=12
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "/usr/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/usr/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/usr/lib/python3.10/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+after unlink +0.3 s: 
+after unlink +1 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=3 safety_pid=897041 ctl_restarts=13
+after unlink +2 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=3 safety_pid=897041 ctl_restarts=13
+after unlink +4 s: latch=0 motor=0.01 mode=1 alarm=3 shm_bad=3 safety_pid=897041 ctl_restarts=13
+acknowledged and started: latch=0 motor=0.01 mode=1 alarm=0 shm_bad=3 safety_pid=897041 ctl_restarts=13
+== drug 3 (Insulin), drug-aware
+before: latch=0 motor=0.01 mode=1 alarm=0 shm_bad=3 safety_pid=897041 ctl_restarts=13
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "/usr/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/usr/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/usr/lib/python3.10/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+after truncate +0.3 s: 
+after truncate +1 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=4 safety_pid=897041 ctl_restarts=14
+after truncate +2 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=4 safety_pid=897041 ctl_restarts=14
+after truncate +4 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=4 safety_pid=897041 ctl_restarts=14
+acknowledged: latch=0 motor=0.00 mode=0 alarm=0 shm_bad=4 safety_pid=897041 ctl_restarts=14
+Traceback (most recent call last):
+  File "<string>", line 3, in <module>
+  File "/usr/lib/python3.10/json/__init__.py", line 346, in loads
+    return _default_decoder.decode(s)
+  File "/usr/lib/python3.10/json/decoder.py", line 337, in decode
+    obj, end = self.raw_decode(s, idx=_w(s, 0).end())
+  File "/usr/lib/python3.10/json/decoder.py", line 355, in raw_decode
+    raise JSONDecodeError("Expecting value", s, err.value) from None
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+after unlink +0.3 s: 
+after unlink +1 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=5 safety_pid=897041 ctl_restarts=15
+after unlink +2 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=5 safety_pid=897041 ctl_restarts=15
+after unlink +4 s: latch=1 motor=0.00 mode=3 alarm=3 shm_bad=5 safety_pid=897041 ctl_restarts=15
+acknowledged and started: latch=0 motor=0.00 mode=1 alarm=0 shm_bad=5 safety_pid=897041 ctl_restarts=15

@@ -1,0 +1,9 @@
+before: latch=0 motor=0.01 ctl_alive=1 storm=0 ctl_gap_event=no
+poll 1 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=no
+poll 2 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=at 437.6 s
+poll 3 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=at 437.6 s
+poll 4 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=at 437.6 s
+poll 5 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=at 437.6 s
+poll 6 (about 1 s apart): latch=1 motor=0.00 ctl_alive=0 storm=0 ctl_gap_event=at 437.6 s
+execute bit restored, controller back: latch=1 motor=0.00 ctl_alive=1 storm=0 ctl_gap_event=at 437.6 s
+after acknowledge and start: latch=1 motor=0.00 ctl_alive=1 storm=1 ctl_gap_event=at 437.6 s

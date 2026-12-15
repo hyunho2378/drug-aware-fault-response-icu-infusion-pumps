@@ -49,14 +49,14 @@ Recorded on the QNX 8.0 image in QEMU, dashboard at http://127.0.0.1:8080, 1600 
 - Subtitle: If the supervisor dies, the pump acts on its own. Insulin locks. Norepinephrine keeps going.
 
 ## s11
-- Screen: Results card (docs/proof/summary-n20-v8.md).
+- Screen: Results card (docs/proof/summary-n20-v9.md).
 - Subtitle: We ran 8 faults, 2 drugs and 3 setups, 20 times each.
 - Voice: We ran eight faults, two drugs, and three setups, twenty times each.
 
 ## s12
 - Screen: Same.
-- Subtitle: Drug-aware passed 298 of 320. Stop mode, like today's pumps, passed 219 of 320.
-- Voice: Drug aware passed two ninety eight, out of three twenty. Stop mode, like today's pumps, passed two nineteen, out of three twenty.
+- Subtitle: Drug-aware passed 297 of 321. Stop mode, like today's pumps, passed 215 of 320.
+- Voice: Drug aware passed two ninety seven, out of three twenty one. Stop mode, like today's pumps, passed two fifteen, out of three twenty.
 
 ## s13
 - Screen: Title card over the bedside view.
