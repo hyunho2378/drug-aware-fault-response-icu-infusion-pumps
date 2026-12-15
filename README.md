@@ -220,6 +220,9 @@ docs/          spec, drug table, codelab, proof
 - [docs/SPEC-drug-aware.md](docs/SPEC-drug-aware.md): interface spec and change log
 - [docs/proposal.pdf](docs/proposal.pdf): proposal (background, QNX use, design, results, impact)
 - [docs/report/development-report.pdf](docs/report/development-report.pdf): development report (architecture, fault handling, hardening, experiment, reviews)
+- [Demo video](https://youtu.be/gZ8Mc93rH2E): 86 s walkthrough on YouTube
+- [Figma design system](https://www.figma.com/design/eiusYN1XvRJLoZEWjVWRxW/-Medical--Drug-Aware-Fault-Response-for-ICU-Infusion-Pumps_DS): variables, components and screens
+- [Devpost submission](https://devpost.com/software/drug-aware-fault-response-for-icu-infusion-pumps)
 
 ## License
 
